@@ -27,6 +27,7 @@ This file is the operational state for an agent running **on the Hackintosh**
 
 - `j613 go [N]`  one-command pre-run checklist (pull, pick build, status, watcher, run); `j613 help` lists all
 - `j613 lid on|poll|off` (experimental lid switch + power button, build 55+)
+- `j613 poweroff on|off` (experimental: Windows Shut down turns the Air off, build 56+)
 - `j613 watch`  watcher: runs the newest `~/Downloads/j613-*.tar.gz`, follow mode
 - `j613 again`  re-run the current build (watcher must be running)
 - `j613 log`    MTP/DockChannel lines of `hv.log`; `j613 hv` tail of `hv.log`
@@ -65,7 +66,8 @@ This file is the operational state for an agent running **on the Hackintosh**
 
 Working:
 - SMP, Windows 11 Pro on the internal SSD (assisted, virtual display only;
-  the physical DCP handoff is rejected by M3 DCP firmware, EXP-20261105-006).
+  the physical DCP handoff was rejected, EXP-20261105-006; probable cause found
+  2026-12-03: unknown 14.8.3 stub -> 12.3 layer struct, fixed in m1n1 6208e8f, run D).
 - MTP keyboard/trackpad coprocessor in m1n1 (`m1n1_windows/src/hv_mtp.c`,
   `hv_dchid.c`): DAPF init, SRAM 0x2fac00000, OSLOG buffer reply, DockChannel
   HID, all interfaces; keyboard reports flow; trackpad firmware upload with
@@ -75,6 +77,10 @@ Working:
   build-j613-mtp-arm64; host tests `tests/test_apple_input_j613.py`).
 
 Open, in priority order:
+0000. **Research sweep 2 (2026-12-03, docs/J613-RESEARCH-2026-12-03.md)**: Asahi/upstream
+   m1n1 vs the port. m1n1 fixes (NVMe TCB like macOS, T8122 cpufreq, PMGR flags, DCP
+   firmware table + layer layout, WFI bit, watchdog, MMU stack, real power-off) are
+   separate commits; that doc has the one-variable run order A-E. Not run on hardware.
 000. **Build 55 (2026-12-03, EXP-20261203-063, docs/J613-TONIGHT.md top)**: build 54's run
    (never ran) + round-3 bug hunt (CHG-20261203-001..012: vGIC SPI priorities, PSCI CPU_ON,
    ICC traps, NVMe shutdown flush + lost IRQ, virtio alignment, escan bounds, adt.rs tree,

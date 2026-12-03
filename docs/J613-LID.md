@@ -30,7 +30,9 @@ powercfg /setactive SCHEME_CURRENT
 (LIDACTION / PBUTTONACTION: 0 do nothing, 1 sleep, 2 hibernate, 3 shut down.) The same in
 the UI: Control Panel > Power Options > "Choose what closing the lid does" > "When I close
 the lid: Do nothing", "When I press the power button: Shut down". Shut down from the
-button goes through Windows' normal shutdown (PSCI SYSTEM_OFF to m1n1). The button press
+button goes through Windows' normal shutdown (PSCI SYSTEM_OFF to m1n1). By default m1n1
+answers SYSTEM_OFF with a reboot; `j613 poweroff on` (m1n1 hv_poweroff.c, opt-in,
+hardware check pending) makes it a real power-off the way Linux macsmc-reboot does it. The button press
 is a short press: holding the key about 10 s still forces the Mac off in the SMC, whatever
 Windows does (Linux macsmc-input sees that as button code 0x00 "held long"; m1n1 logs it).
 
