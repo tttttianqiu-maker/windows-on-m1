@@ -112,7 +112,7 @@ static size_t AiTrackpadPtpLiftAll(PAI_DEVICE_CONTEXT Context,
         if (!(contact[0] & 2u))
             continue;
         RtlCopyMemory(Report + 1u + (SIZE_T)count * 6u, contact, 6u);
-        Report[1u + (SIZE_T)count * 6u] &= (UCHAR)~2u;   /* Tip Switch clear */
+        Report[1u + (SIZE_T)count * 6u] &= 0xfdu;   /* Tip Switch clear (MSVC C4310 on (UCHAR)~2u) */
         count++;
     }
     if (count == 0u && last[34] == 0u)
