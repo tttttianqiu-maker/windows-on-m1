@@ -66,10 +66,14 @@ case "${1:-help}" in
                *)   [ -e firmware/screen-on ] && echo "screen: on" || echo "screen: off" ;;
            esac ;;
     #: usb reset|normal  experimental guest-USB reset at Windows' xHCI start
+    #: usb tunables  experimental: the reset + macOS's USB controller tunables (ADT) after it
     #: usb hotplug [on|watch|off]  experimental: plug/unplug USB devices while Windows runs
     usb)   mkdir -p firmware
            case "${2:-}" in
                reset)  touch firmware/usb-reset; echo "guest USB: ordered reset ON for the next runs (experimental, build 40+)" ;;
+               tunables) touch firmware/usb-tunables
+                       echo "guest USB: ordered reset + ADT DRD tunables ON for the next runs (experimental)"
+                       echo "after a run: j613 hv | grep 'DRD tunables'" ;;
                hotplug) case "${3:-on}" in
                             on)    echo on > firmware/usb-hotplug
                                    echo "guest USB: hot-plug ON for the next runs (experimental; includes the ordered reset)"
@@ -79,8 +83,9 @@ case "${1:-help}" in
                             off)   rm -f firmware/usb-hotplug; echo "guest USB: hot-plug off" ;;
                             *)     echo "j613 usb hotplug [on|watch|off]"; exit 1 ;;
                         esac ;;
-               normal) rm -f firmware/usb-reset firmware/usb-hotplug; echo "guest USB: ordered reset and hot-plug off" ;;
+               normal) rm -f firmware/usb-reset firmware/usb-hotplug firmware/usb-tunables; echo "guest USB: ordered reset, tunables and hot-plug off" ;;
                *)      if [ -e firmware/usb-hotplug ]; then echo "usb: hotplug $(cat firmware/usb-hotplug)"
+                       elif [ -e firmware/usb-tunables ]; then echo "usb: reset + tunables"
                        elif [ -e firmware/usb-reset ]; then echo "usb: reset"; else echo "usb: normal"; fi ;;
            esac ;;
     #: battery on|off  experimental battery % in Windows (m1n1 reads the SMC)
@@ -180,6 +185,7 @@ except ValueError as e: sys.exit(str(e))' "$2"; } || exit 1
            [ -e firmware/tpmtfw-j613.bin ] && echo "trackpad fw: present" || echo "trackpad fw: absent (trackpad off)"
            [ -e firmware/screen-on ] && echo "Air screen : on" || echo "Air screen : off"
            [ -e firmware/usb-reset ] && echo "USB reset  : on (experimental)" || echo "USB reset  : off"
+           [ -e firmware/usb-tunables ] && echo "USB tunables: on (experimental, includes the reset)" || echo "USB tunables: off"
            [ -e firmware/usb-hotplug ] && echo "USB hotplug: $(cat firmware/usb-hotplug) (experimental)" || echo "USB hotplug: off"
            [ -e firmware/battery ] && echo "battery    : on (experimental)" || echo "battery    : off"
            [ -e firmware/kbdlight ] && echo "kbdlight   : on (experimental)" || echo "kbdlight   : off"

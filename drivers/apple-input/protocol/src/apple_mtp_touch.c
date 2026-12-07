@@ -3,8 +3,9 @@
  * Precision Touchpad report 1 or mouse report 6 (apple_mtp.h).
  *
  * Contact rules follow Linux hid-magicmouse.c (magicmouse_raw_event_mtp: skip
- * touch_major == 0 and hover states outside TOUCH_DOWN..LIFTING; contact type
- * 7 is a palm) and libinput's MTP palm size quirk. Windows rules follow the
+ * touch_major == 0 and hover states outside TOUCH_DOWN..LIFTING), libinput's
+ * MTP palm size quirk and the hand-class palm rule of Aurora Silicon Glass /
+ * Aurora Linux (apple_mtp.h, AI_MTP_PALM_CLASS_TOOL_MAJOR). Windows rules follow the
  * Microsoft "Windows Precision Touchpad Collection" page: contact ids stay
  * constant for a contact's lifetime, at most Contact Count Maximum (5)
  * contacts, later contacts are suppressed for their lifetime, a contact once
@@ -34,6 +35,13 @@ static void mtp_put_le16(uint8_t *bytes, uint16_t value)
 {
     bytes[0] = (uint8_t)value;
     bytes[1] = (uint8_t)(value >> 8);
+}
+
+/* Controller hand classes 6..8 and 12 (palm type 7 among them); 10 is a finger. */
+static bool mtp_hand_class(uint8_t type)
+{
+    return (type >= AI_MTP_HAND_CLASS_MIN && type <= AI_MTP_HAND_CLASS_MAX) ||
+        type == AI_MTP_HAND_CLASS_ALT;
 }
 
 enum ai_status ai_mtp_touch_decode(const uint8_t *report, size_t length,
@@ -71,11 +79,14 @@ enum ai_status ai_mtp_touch_decode(const uint8_t *report, size_t length,
         contact->y = mtp_le_i16(finger + AI_MTP_FINGER_Y);
         contact->touch_major = mtp_le16(finger + AI_MTP_FINGER_TOUCH_MAJOR);
         contact->touch_minor = mtp_le16(finger + AI_MTP_FINGER_TOUCH_MINOR);
+        contact->tool_major = mtp_le_i16(finger + AI_MTP_FINGER_TOOL_MAJOR);
         contact->fw_id = finger[AI_MTP_FINGER_ID];
         contact->type = finger[AI_MTP_FINGER_TYPE];
-        contact->palm = contact->type == AI_MTP_CONTACT_TYPE_PALM ||
+        contact->palm = contact->tool_major > AI_MTP_PALM_TOOL_MAJOR ||
             contact->touch_major > AI_MTP_PALM_TOUCH_SIZE ||
             contact->touch_minor > AI_MTP_PALM_TOUCH_SIZE;
+        contact->hand_class = mtp_hand_class(contact->type) &&
+            contact->tool_major > AI_MTP_PALM_CLASS_TOOL_MAJOR;
     }
     return AI_OK;
 }
@@ -328,8 +339,9 @@ enum ai_status ai_mtp_tracker_update(struct ai_mtp_tracker *tracker,
             slot->x = contact->x;
             slot->y = contact->y;
             slot->fw_id = contact->fw_id;
-            if (contact->palm)
+            if (contact->palm || (contact->hand_class && slot->hand_class))
                 slot->unconfident = true;
+            slot->hand_class = contact->hand_class;
             if (slot->admitted)
                 mtp_append(out, slot, true);
         } else {
@@ -361,6 +373,7 @@ enum ai_status ai_mtp_tracker_update(struct ai_mtp_tracker *tracker,
         slot->y = contact->y;
         slot->fw_id = contact->fw_id;
         slot->unconfident = contact->palm;
+        slot->hand_class = contact->hand_class;
         for (id = 0; id < AI_PTP_MAX_CONTACTS; ++id) {
             if (id_free[id]) {
                 id_free[id] = false;
