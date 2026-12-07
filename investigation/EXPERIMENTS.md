@@ -8205,3 +8205,29 @@ Superseded by EXP-20261107-024 before a hardware run (build 15 was never booted)
 - Failure modes: as EXP-062; new IRQ priorities could change Windows behaviour (watch
   for bugcheck 0xC8 / IRQL issues: `j613 collect`); a boot that no longer reaches
   "Running proxy..." points at the adt.rs change (CHG-20261203-010): go back to build 54.
+
+
+### EXP-20261207-064 — build 56 run 1: driver CI 47863592930 (palm rule), build 55 goals (planned)
+
+- Recorded 2026-12-07 16:30 UTC. Build 56 = `j613-56.tar.gz`, built on the Hackintosh by
+  `j613 build 56` from j613-bringup 3c74039 or later (m1n1 0d46666, Mu 91c07ee reused);
+  its SHA-256 and MANIFEST are printed by `j613 build` / `j613 go` and must be added here
+  before the run. Driver package: CI run 47863592930, AppleMtpInput.sys
+  15599b61fcc063c9b9f2ec3f382d6bdbead06293e3963ed397c9e70400f5f044 (staged by
+  scripts/j613-windows-diag.sh at 9c39057).
+- Variable vs build 55: the driver package (palm rule CHG-20261207-001, round-3 fixes
+  CHG-20261203-012). m1n1 differs only by the opt-in USB tunables (off in this run).
+- Run: docs/J613-TONIGHT.md, build 56 section C.
+- Expected: EXP-063's checks plus palms rejected without dead fingers.
+- Failure modes: a real finger goes unconfident (thresholds 1200/2200 wrong for J613);
+  driver crash = `j613 mtp off`.
+
+### EXP-20261207-065 — build 56 run 2: `j613 usb tunables` (planned)
+
+- Same build and driver as EXP-064. Single variable: `j613 usb tunables` (ordered reset +
+  ADT DRD tunables, CHG-20261207-003) instead of `j613 usb normal`.
+- Run: docs/J613-TONIGHT.md, build 56 section D.
+- Expected: hv.log "usb: DRD tunables applied: gbl N, dbg N, link N"; hypothesis: a USB
+  device enumerates in Windows. Rejected if the log line appears and USB stays dead.
+- Failure modes: "none applied" (ADT has no lists: inconclusive); crash at Windows' xHCI
+  start = `j613 usb normal`.
