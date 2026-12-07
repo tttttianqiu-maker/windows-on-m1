@@ -436,11 +436,15 @@ elif args.mtp_firmware:
 
 # `j613 usb reset`: Linux-ordered guest-port PHY + DWC3 reset when the guest OS resets
 # the xHCI (m1n1 usb_guest_port_reset_ordered). Experimental, off by default.
-if (os.environ.get("J613_USB_RESET") == "1" or
+# `j613 usb tunables`: the same reset, then the ADT DRD controller tunables (mode bit 1).
+_usb_tunables = (os.environ.get("J613_USB_TUNABLES") == "1" or
+                 (pathlib.Path(__file__).resolve().parent / "firmware" / "usb-tunables").exists())
+if (_usb_tunables or os.environ.get("J613_USB_RESET") == "1" or
         (pathlib.Path(__file__).resolve().parent / "firmware" / "usb-reset").exists()):
     try:
-        p.hv_usb_reset_mode(1)
-        print("Guest USB: ordered PHY + DWC3 reset at the OS controller reset ON")
+        p.hv_usb_reset_mode(3 if _usb_tunables else 1)
+        print("Guest USB: ordered PHY + DWC3 reset at the OS controller reset ON" +
+              (" + ADT DRD tunables" if _usb_tunables else ""))
     except Exception as e:  # older m1n1 without P_HV_USB_RESET_MODE
         print(f"WARNING: this m1n1 cannot do the ordered USB reset ({e})")
 
