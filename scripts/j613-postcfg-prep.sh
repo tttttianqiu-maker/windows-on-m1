@@ -50,8 +50,8 @@ rm -rf /Volumes/WINSRC/j613-drivers
 if [ "$DRIVER" = 1 ]; then
     # CI run of apple-input-wdk.yml, artifact AppleMtpInput-J613-ARM64-Debug; the same
     # DRV_RUN/DRV_SHA as scripts/j613-windows-diag.sh
-    DRV_RUN=46279947765
-    DRV_SHA=ea393780811a7f4ac5a886b47fb8805d5dd3ef3511c4f806e86708a4b0aafbb5
+    DRV_RUN=47863592930
+    DRV_SHA=15599b61fcc063c9b9f2ec3f382d6bdbead06293e3963ed397c9e70400f5f044
     TMPD=$(mktemp -d)
     # under set -e a bare failure here would end the script with only curl's one-liner
     curl -fsSL -o "$TMPD/drv.zip" "https://nightly.link/tttttianqiu-maker/windows-on-m1/actions/runs/$DRV_RUN/AppleMtpInput-J613-ARM64-Debug.zip" ||
