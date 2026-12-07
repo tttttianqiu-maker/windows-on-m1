@@ -49,14 +49,22 @@ enum ai_status ai_mtp_dimensions_parse(const uint8_t dims[AI_MTP_DIMENSIONS_SIZE
 #define AI_MTP_FINGER_TYPE 2u           /* 1 thumb, 2-5 fingertips, 7 palm */
 #define AI_MTP_FINGER_X 4u
 #define AI_MTP_FINGER_Y 6u
+#define AI_MTP_FINGER_TOOL_MAJOR 12u    /* signed: contact ellipse major axis, 10 um */
 #define AI_MTP_FINGER_TOUCH_MAJOR 18u
 #define AI_MTP_FINGER_TOUCH_MINOR 20u
 
 /* hid-magicmouse.c: only TP_HOVER_TOUCH_DOWN..TP_HOVER_LIFTING are touches. */
 #define AI_MTP_HOVER_TOUCH_DOWN 3u
 #define AI_MTP_HOVER_LIFTING 5u
-/* hid-magicmouse.c TP_CONTACT_TYPE_PALM: firmware palm classification. */
+/*
+ * hid-magicmouse.c TP_CONTACT_TYPE_PALM: firmware palm classification. Not a
+ * palm on its own any more: it is one of the hand classes below.
+ */
 #define AI_MTP_CONTACT_TYPE_PALM 7u
+/* Controller hand classes (Glass / Aurora Linux MTP palm rule): 6..8 and 12. */
+#define AI_MTP_HAND_CLASS_MIN 6u
+#define AI_MTP_HAND_CLASS_MAX 8u
+#define AI_MTP_HAND_CLASS_ALT 12u
 /*
  * Size-based palm rejection. hid-magicmouse reports ABS_MT_TOUCH_MAJOR/MINOR
  * as touch_major/minor << 1, and libinput's "Apple Laptop Touchpad (MTP)"
@@ -64,6 +72,23 @@ enum ai_status ai_mtp_dimensions_parse(const uint8_t dims[AI_MTP_DIMENSIONS_SIZE
  * touch above 1600 there as a palm: raw touch_major or touch_minor above 800.
  */
 #define AI_MTP_PALM_TOUCH_SIZE 800u
+/*
+ * Hand-class palm rule ("tool area"), ported from Aurora Silicon Glass
+ * (drivers/AppleSpiHid/AppleTrackpadPrecision.c, MIT, unified-windows 7c9db49:
+ * hand classes {6, 7, 8, 12}, two consecutive reports, hardware-verified on
+ * J516c M3 Max and J813 M5) with the thresholds the Aurora Linux device trees
+ * give every MacBook Air pad that has a palm rule (apple,palm-tool-area =
+ * <1200 2200> on J415 M2, J713 M4 and J815 M5; binding:
+ * apple,dockchannel-hid.yaml). The firmware's palm classes flicker onto real
+ * fingers for single reports (J415 traces: class-12 flickers; J813 binding
+ * comment), so a class only makes a palm when two consecutive reports carry
+ * it with a tool area above AI_MTP_PALM_CLASS_TOOL_MAJOR; any contact above
+ * AI_MTP_PALM_TOOL_MAJOR is a palm at once (J415: flat thumbs peak at 1865,
+ * resting palms 1438..2562). J613 values are UNVERIFIED on hardware: no J613
+ * capture has been classified yet.
+ */
+#define AI_MTP_PALM_CLASS_TOOL_MAJOR 1200
+#define AI_MTP_PALM_TOOL_MAJOR 2200
 /*
  * Contact matching cost (squared logical units, ~0.01 mm each) added when the
  * firmware contact id differs: the id decides between candidates less than
@@ -82,9 +107,11 @@ struct ai_mtp_contact {
     int32_t y;
     uint16_t touch_major;
     uint16_t touch_minor;
+    int32_t tool_major;      /* signed 16-bit in the record */
     uint8_t fw_id;
     uint8_t type;
-    bool palm;
+    bool palm;               /* palm in this report on its own (size rules) */
+    bool hand_class;         /* hand class with tool area past the class threshold */
 };
 
 struct ai_mtp_frame {
@@ -98,6 +125,7 @@ struct ai_mtp_slot {
     bool active;
     bool admitted;           /* has a Windows contact id (first 5 only) */
     bool unconfident;        /* palm: Confidence stays clear for its lifetime */
+    bool hand_class;         /* last report was a hand class (debounce) */
     uint8_t windows_id;
     uint8_t fw_id;
     int32_t x;

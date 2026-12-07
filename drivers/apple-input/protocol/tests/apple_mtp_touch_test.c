@@ -11,6 +11,7 @@ struct finger {
     uint8_t id, hover, type;
     int16_t x, y;
     uint16_t major, minor;
+    int16_t tool;           /* tool_major (0: 600, a fingertip) */
 };
 
 static void put16(uint8_t *p, int v)
@@ -36,6 +37,7 @@ static size_t build(uint8_t *r, const struct finger *f, uint8_t n, uint8_t butto
         put16(b + AI_MTP_FINGER_Y, f[i].y);
         put16(b + AI_MTP_FINGER_TOUCH_MAJOR, f[i].major ? f[i].major : 300);
         put16(b + AI_MTP_FINGER_TOUCH_MINOR, f[i].minor ? f[i].minor : 250);
+        put16(b + AI_MTP_FINGER_TOOL_MAJOR, f[i].tool ? f[i].tool : 600);
     }
     return len;
 }
@@ -76,17 +78,20 @@ static void test_decode(void)
     uint8_t r[512];
     struct ai_mtp_frame frame;
     struct finger f[4] = {
-        {1, 4, 2, 100, 200, 300, 250},
-        {2, 1, 2, 0, 0, 300, 250},          /* hovering: skipped */
-        {3, 6, 2, 0, 0, 300, 250},          /* beyond LIFTING: skipped */
-        {4, 3, 7, -5, -6, 300, 250},        /* firmware palm type */
+        {1, 4, 2, 100, 200, 300, 250, 0},
+        {2, 1, 2, 0, 0, 300, 250, 0},          /* hovering: skipped */
+        {3, 6, 2, 0, 0, 300, 250, 0},          /* beyond LIFTING: skipped */
+        {4, 3, 7, -5, -6, 300, 250, 0},     /* palm type, fingertip-sized */
     };
     size_t len = build(r, f, 4, 0x81);
 
     assert(ai_mtp_touch_decode(r, len, &frame) == AI_OK);
     assert(frame.button && frame.count == 2 && frame.ignored == 2);
     assert(frame.contacts[0].x == 100 && frame.contacts[0].y == 200 && !frame.contacts[0].palm);
-    assert(frame.contacts[1].x == -5 && frame.contacts[1].y == -6 && frame.contacts[1].palm);
+    /* type 7 alone is no palm any more: a hand class needs a tool area past 1200 */
+    assert(frame.contacts[1].x == -5 && frame.contacts[1].y == -6 && !frame.contacts[1].palm);
+    assert(frame.contacts[1].type == 7 && !frame.contacts[1].hand_class &&
+           frame.contacts[1].tool_major == 600);
     /* zero touch size is not a touch */
     put16(r + AI_MTP_HEADER_SIZE + AI_MTP_FINGER_TOUCH_MAJOR, 0);
     assert(ai_mtp_touch_decode(r, len, &frame) == AI_OK && frame.count == 1);
@@ -104,6 +109,35 @@ static void test_decode(void)
     build(r, f, 1, 0);
     assert(ai_mtp_touch_decode(r, AI_MTP_HEADER_SIZE + AI_MTP_FINGER_SIZE, &frame) == AI_OK);
     assert(!frame.contacts[0].palm);
+    /* hand classes 6..8 and 12 past tool area 1200; 10 (corner finger) is none */
+    {
+        static const struct { uint8_t type; int16_t tool; bool hand; } cases[] = {
+            {6, 1201, true}, {7, 1201, true}, {8, 1201, true}, {12, 1201, true},
+            {7, 1200, false}, {5, 1500, false}, {9, 1500, false}, {10, 1500, false},
+            {11, 1500, false}, {13, 1500, false}, {7, -1500, false},
+        };
+        for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+            struct finger g = {1, 4, cases[i].type, 0, 0, 300, 250, cases[i].tool};
+            build(r, &g, 1, 0);
+            assert(ai_mtp_touch_decode(r, AI_MTP_HEADER_SIZE + AI_MTP_FINGER_SIZE, &frame) == AI_OK);
+            assert(frame.contacts[0].hand_class == cases[i].hand && !frame.contacts[0].palm);
+            assert(frame.contacts[0].tool_major == cases[i].tool);
+        }
+    }
+    /* any contact past tool area 2200 is a palm on its own, whatever its class */
+    {
+        struct finger g = {1, 4, 2, 0, 0, 300, 250, 2201};
+        build(r, &g, 1, 0);
+        assert(ai_mtp_touch_decode(r, AI_MTP_HEADER_SIZE + AI_MTP_FINGER_SIZE, &frame) == AI_OK);
+        assert(frame.contacts[0].palm && !frame.contacts[0].hand_class);
+        g.tool = 2200;
+        build(r, &g, 1, 0);
+        assert(ai_mtp_touch_decode(r, AI_MTP_HEADER_SIZE + AI_MTP_FINGER_SIZE, &frame) == AI_OK);
+        assert(!frame.contacts[0].palm);
+    }
+    f[0].major = 300;
+    f[0].minor = 250;
+    build(r, f, 1, 0);
     /* exact length, id, finger limit */
     assert(ai_mtp_touch_decode(r, AI_MTP_HEADER_SIZE + AI_MTP_FINGER_SIZE + 1, &frame) == AI_ERR_LENGTH);
     assert(ai_mtp_touch_decode(r, AI_MTP_HEADER_SIZE - 1, &frame) == AI_ERR_LENGTH);
@@ -122,7 +156,7 @@ static void test_tracker(void)
     ai_mtp_tracker_reset(&tracker);
 
     /* a finger that grows into a palm loses Confidence and never gets it back */
-    f[0] = (struct finger){1, 4, 2, 0, 0, 300, 250};
+    f[0] = (struct finger){1, 4, 2, 0, 0, 300, 250, 0};
     step(f, 1, 0, &o);
     assert(o.count == 1 && o.contacts[0].tip && o.contacts[0].confident);
     f[0].major = 1000;
@@ -136,9 +170,65 @@ static void test_tracker(void)
     step(f, 0, 0, &o);
     assert(o.count == 0);
 
+    /*
+     * Hand-class palm rule: a class that flickers onto a finger for one report
+     * leaves it confident; two consecutive reports make it a palm for life.
+     */
+    f[0] = (struct finger){2, 4, 2, 0, 0, 300, 250, 900};
+    step(f, 1, 0, &o);
+    assert(o.contacts[0].confident);
+    f[0].type = 12;
+    f[0].tool = 1300;
+    step(f, 1, 0, &o);                     /* one report in a hand class */
+    assert(o.contacts[0].tip && o.contacts[0].confident);
+    f[0].type = 2;
+    step(f, 1, 0, &o);
+    assert(o.contacts[0].confident);
+    f[0].type = 7;
+    step(f, 1, 0, &o);
+    assert(o.contacts[0].confident);       /* not two in a row yet */
+    f[0].type = 2;
+    step(f, 1, 0, &o);
+    f[0].type = 7;
+    step(f, 1, 0, &o);
+    assert(o.contacts[0].confident);
+    step(f, 1, 0, &o);                     /* second consecutive report */
+    assert(o.contacts[0].tip && !o.contacts[0].confident && o.confident_count == 0);
+    f[0].type = 2;
+    f[0].tool = 900;
+    step(f, 1, 0, &o);
+    assert(!o.contacts[0].confident);      /* sticky until it lifts */
+    step(f, 0, 0, &o);
+    assert(o.count == 1 && !o.contacts[0].tip);
+    step(f, 0, 0, &o);
+
+    /* a hand class past the class threshold only counts with a large tool area */
+    f[0] = (struct finger){3, 4, 7, 0, 0, 300, 250, 1100};
+    step(f, 1, 0, &o);
+    step(f, 1, 0, &o);
+    step(f, 1, 0, &o);
+    assert(o.contacts[0].confident);
+    /* a new contact in a hand class: confident in its first report, palm in its second */
+    step(f, 0, 0, &o);
+    step(f, 0, 0, &o);
+    f[0].tool = 1500;
+    step(f, 1, 0, &o);
+    assert(o.count == 1 && o.contacts[0].confident);
+    step(f, 1, 0, &o);
+    assert(!o.contacts[0].confident);
+    step(f, 0, 0, &o);
+    step(f, 0, 0, &o);
+    /* past 2200 a new contact is a palm in its very first report */
+    f[0] = (struct finger){4, 4, 2, 0, 0, 300, 250, 2500};
+    step(f, 1, 0, &o);
+    assert(o.count == 1 && o.contacts[0].tip && !o.contacts[0].confident);
+    step(f, 0, 0, &o);
+    step(f, 0, 0, &o);
+    assert(o.count == 0);
+
     /* crossing fingers keep their ids (position and firmware id matching) */
-    f[0] = (struct finger){5, 4, 2, -200, 0, 300, 250};
-    f[1] = (struct finger){6, 4, 2, 200, 0, 300, 250};
+    f[0] = (struct finger){5, 4, 2, -200, 0, 300, 250, 0};
+    f[1] = (struct finger){6, 4, 2, 200, 0, 300, 250, 0};
     step(f, 2, 0, &o);
     assert(by_id(&o, 0)->x == -200 && by_id(&o, 1)->x == 200);
     for (int s = 0; s < 4; s++) {
@@ -152,7 +242,7 @@ static void test_tracker(void)
 
     /* a far jump under another firmware id is a lift plus a new touch, and the
        lifted id is not reused in the same frame */
-    f[1] = (struct finger){9, 4, 2, -2900, 1900, 300, 250};
+    f[1] = (struct finger){9, 4, 2, -2900, 1900, 300, 250, 0};
     step(f, 2, 0, &o);
     assert(o.count == 3 && !by_id(&o, 1)->tip && by_id(&o, 2)->tip && by_id(&o, 2)->x == -2900);
     /* the same far jump with the same firmware id is the same contact */
@@ -164,7 +254,7 @@ static void test_tracker(void)
 
     /* six contacts: the sixth is suppressed for its lifetime */
     for (int i = 0; i < 6; i++)
-        f[i] = (struct finger){(uint8_t)(20 + i), 4, 2, (int16_t)(-2500 + 1000 * i), 0, 300, 250};
+        f[i] = (struct finger){(uint8_t)(20 + i), 4, 2, (int16_t)(-2500 + 1000 * i), 0, 300, 250, 0};
     step(f, 6, 0, &o);
     assert(o.count == 5 && o.active_count == 5 && o.suppressed_count == 1);
     for (uint8_t i = 0; i < 5; i++)
@@ -174,7 +264,7 @@ static void test_tracker(void)
     step(f + 1, 5, 0, &o);
     assert(o.count == 4 && o.suppressed_count == 1 && !by_id(&o, 0));
     /* a new touch takes the free id 0, the suppressed one stays out */
-    f[6] = (struct finger){40, 4, 2, 0, -1500, 300, 250};
+    f[6] = (struct finger){40, 4, 2, 0, -1500, 300, 250, 0};
     step(f + 1, 6, 0, &o);
     assert(o.count == 5 && by_id(&o, 0)->tip && by_id(&o, 0)->y == -1500);
 
