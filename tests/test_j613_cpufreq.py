@@ -125,9 +125,42 @@ def test_governor_wiring():
     assert "hv_cpufreq.o" in mk and "cpufreq_gov.o" in mk
     tests = (M1N1 / "tests" / "run_host_tests.sh").read_text()
     assert "\ncpufreq_gov_test\n" in tests and "src/cpufreq_gov.c" in tests
-    # SMC: read-only
+    # SMC: read-only, one kept session (shared with `j613 lid on`) held for the governor's
+    # lifetime and released on the next mode change; no per-read boot
     hv = (SRC / "hv_cpufreq.c").read_text()
-    assert "smc_write" not in hv and "smc_keep_open" not in hv
+    assert "smc_write" not in hv and "smc_init(" not in hv and "smc_shutdown(" not in hv
+    assert "cf_smc = smc_keep_open();" in hv
+    reset = hv[hv.index("static void cf_reset(void)"):]
+    reset = reset[:reset.index("\n}\n")]
+    assert "smc_close_kept();" in reset
+    # only the key reads are timed; a stop pauses the reads, it is not for good
+    assert "no_sensors = true" not in hv
+    assert "cpufreq_gov_read_due(&gov)" in hv and "cpufreq_gov_read_done(&gov" in hv
+
+
+@needs_m1n1
+def test_smc_session_lock_and_shared_keep():
+    smc = (SRC / "smc.c").read_text()
+    assert "static DECLARE_SPINLOCK(smc_lock);" in smc
+    assert "smc_kept_refs" in smc
+
+    def body(name):
+        start = smc.index(name)
+        return smc[start:smc.index("\n}\n", start)]
+
+    # a session holds the lock from smc_init() to smc_shutdown()
+    assert body("smc_dev_t *smc_init(void)").count("spin_lock(&smc_lock);") == 1
+    assert "spin_unlock(&smc_lock);" in body("void smc_shutdown(smc_dev_t *smc)")
+    # commands, key reads/writes and polls on a kept pointer take it per call
+    for fn in ("static int smc_cmd_result(smc_dev_t", "int smc_write(smc_dev_t",
+               "int smc_read_exact(smc_dev_t", "int smc_poll(smc_dev_t"):
+        b = body(fn)
+        assert b.count("spin_lock(&smc_lock);") == 1
+        assert b.count("spin_unlock(&smc_lock);") >= 1, fn
+    keep = body("smc_dev_t *smc_keep_open(void)")
+    assert "smc_kept_refs++" in keep
+    close = body("void smc_close_kept(void)")
+    assert "!--smc_kept_refs" in close and "smc_free(smc_kept)" in close
 
 
 @needs_m1n1

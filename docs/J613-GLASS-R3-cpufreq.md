@@ -86,8 +86,20 @@ A request whose BUSY bit does not clear in 400 us locks that cluster out of the 
 until reboot ("FAILED (BUSY stuck)"), as aura treats it (its state is then unknown).
 
 SMC (auto only): `smc_read_exact(key, 4)` of the six die keys, as IEEE-754 binary32 bits
-(Glass, Linux macsmc-hwmon "flt "), once at mode set and every 2 s; boot/read/quiesce per
-cycle like hv_battery.c, or the session `j613 lid on` keeps open.
+(Glass, Linux macsmc-hwmon "flt "), once at mode set and every 2 s, through one SMC session
+kept booted for the governor's lifetime (`smc_keep_open`, the mechanism `j613 lid on` uses;
+both share it, reference counted, the last `smc_close_kept` quiesces it). The governor drops
+its reference on the next mode change, or at once when no die sensor answers, so the
+endpoint is never left booted without a reader (EXP-20261108-045/046).
+
+SMC concurrency (smc.c): all SMC users (hv_battery 60 s, hv_lid, the dchid GPIO pulses, the
+governor) run from `hv_tick`, which runs on one CPU only (the interruptible CPU), and the
+proxy-time users (wlan, dcp, RTC) before the guest; so today they never overlap. As cheap
+insurance against a change of the tick CPU or a new caller elsewhere, smc.c now has one
+session lock (m1n1's spinlock, recursive per CPU): `smc_init()` takes it and
+`smc_shutdown()` drops it, and every command, key read/write and poll takes it per call, so
+two CPUs can never boot or drive two RTKit instances on the one mailbox. A user that holds
+a session (or the kept session) never waits on itself. Callers do not change.
 
 ## The governor (auto)
 
@@ -104,10 +116,16 @@ cycle like hv_battery.c, or the session `j613 lid on` keeps open.
   >= 95 C: P cap -2 states per sample, E cap 3 (then E steps down too once P is at 1);
   >= 105 C: both at state 1 until every sensor is < 100 C (a blind cycle never releases);
   93..95 C: caps held; < 93 C: caps +1 state per sample. Caps apply at once.
-- **Fail safe**: caps E 3 (1476 MHz) / P 4 (1596 MHz) when no sensor answered at start; after
-  2 bad cycles in a row (any sensor that answered at start missing or outside 5..135 C) until
-  3 clean ones; for good after one SMC cycle over 250 ms or 30 bad cycles in a row (reads
-  stop). A sensor that does answer hot still throttles during a bad cycle.
+- **Fail safe**: caps E 3 (1476 MHz) / P 4 (1596 MHz) for good when no sensor answered at
+  start (nothing to recover to); after 2 bad cycles in a row (any sensor that answered at
+  start missing or outside 5..135 C) until 3 clean ones. A sensor that does answer hot still
+  throttles during a bad cycle.
+- **Read pause** (`cpufreq_gov_read_due` / `cpufreq_gov_read_done`): the six key reads (not
+  a session boot: the session stays up) taking over 250 ms, or 30 bad cycles in a row, force
+  the fail safe at once and pause the reads for 60 s, doubling per stop in a row up to
+  10 min. A pause holds the caps, the fail safe and a critical state as they are. When the
+  reads resume, 3 clean, timely reads lift the fail safe and reset the back-off; reads that
+  stay slow keep it on (host-tested).
 - **Not covered**: no power model, no GPU, no skin temperature; the PMP firmware's own die
   control (110 C) remains the hard limit (whether the PMP runs its loop under this m1n1 is
   unverified).
@@ -123,19 +141,20 @@ it. run_uefi.py calls `p.hv_cpufreq_mode()` (P_HV_CPUFREQ_MODE 0xc26) right befo
 | `T8122 clusters left at boot clocks (opt-in: j613 cpu fixed\|auto)` | off (default) |
 | `fixed: cpufreq_init() sets E 5 (2268 MHz) and P 6 (2172 MHz) once` | fixed accepted |
 | `sensor Te05 41.2 C` ... / `sensor X not usable (raw 0x...)` | auto: start probe |
-| `auto: governor armed (load every 50 ms, 6/6 die sensors every 2000 ms, SMC read-only, setup N us)` | auto accepted |
+| `auto: governor armed (load every 50 ms, 6/6 die sensors every 2000 ms, SMC read-only, session kept, open N us, reads M us)` | auto accepted (open = 0-ish when lid already keeps the session) |
 | `fixed clocks at N s: E state 5 (raw ...) 2268 MHz, P state 6 ...` / `governor running at N s: ...` | first tick after the init |
 | `E 2268 -> 744 MHz (load, load 12 per mille)` | the first 16 changes |
 | `N s: E ... MHz load ..., P ... MHz load ..., hottest Tp0b 71.5 C, normal, caps E 2748 P 4056 MHz, K changes, sensors 0x3f/0x3f` | every 10 s |
 | `thermal control (>= 95 C) at N s: ...`, `CRITICAL (>= 105 C) ...`, `thermal hold`, `thermal normal` | level changes |
 | `FAIL SAFE at N s: die sensors read 0x.. of 0x..` / `fail safe lifted` | sensor reads |
-| `one SMC read took N us (> 250000)` / `30 bad SMC temperature reads in a row` | reads stopped |
+| `SMC temperature reads took N us (> 250000): FAIL SAFE, reads paused for 60 s (stop 1), caps ...` / `30 bad SMC temperature reads in a row: FAIL SAFE, reads paused ...` | reads paused |
+| `SMC temperature reads resume at N s (fail safe until 3 clean reads)` | pause over |
 | `P cluster P-state a -> b FAILED (BUSY stuck)` | that cluster left alone |
 | `clusters were not initialised (cpufreq_init failed, see above)` | init failed: nothing done |
 
 AVHD status block (IPA 0x5300000000 + 0x280, u32 each, read-only, 0 while off): MAGIC "CPUF",
-VERSION 1, MODE (mode | flags: running, fail safe, critical, control, hold, no thermal),
-E/P MHz, E/P cap MHz, hottest deci-C, E/P load per mille, change count, sensor masks, six
+VERSION 1, MODE (mode | flags: running, fail safe, critical, control, hold, no thermal = reads
+paused or no sensor), E/P MHz, E/P cap MHz, hottest deci-C, E/P load per mille, change count, sensor masks, six
 temperatures, SEQ. AVHD VERSION stays 2. Reading it from Windows needs an IOCTL in
 AppleMtpInput (it owns the device): left for a future tool.
 
@@ -164,7 +183,8 @@ AppleMtpInput (it owns the device): left for a future tool.
 - iBoot's own clocks on J613 (so whether `fixed` is faster or slower than `off`):
   `cpufreq_print_state` is not called on the proxy path; the `governor running` line shows
   the state after the init only.
-- How long one SMC boot/read/quiesce takes (logged as `slowest SMC temperature read`).
+- How long the six key reads take on the kept session (logged as `slowest SMC temperature
+  read`; the session open time is in the `governor armed` line).
 - Whether the PMP runs its fast die control under m1n1.
 
 ## Notes for the coordinator / other agents
