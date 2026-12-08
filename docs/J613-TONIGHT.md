@@ -42,6 +42,29 @@ j613 again
 Only after `pmp probe` said "checks passed": `j613 pmp on` (starts the power processor,
 one-way until the Air reboots; faster memory). If a run crashes, turn that switch off.
 
+## D. Optional, only after a clean run 1: boot without the Hackintosh
+
+This is the boot change on the Air (docs/J613-STANDALONE.md, never run on hardware yet).
+In macOS on the Air, in the repo, with `j613-glass-57.tar.gz` in `~/Downloads`:
+
+```
+git pull
+diskutil info disk0s4 | grep "Volume Name"     # must say: EFI - WINDO
+tar -xzf ~/Downloads/j613-glass-57.tar.gz -C /tmp
+sudo scripts/install-esp.sh install --disk disk0s4 --image /tmp/debug-uart/boot.bin
+ESP=$(diskutil info disk0s4 | awk -F': *' '/Mount Point/{print $2}')
+sed -e 's/^standalone=off/standalone=on/' -e 's/^trackpad=on/trackpad=off/' \
+    config/j613-standalone.conf.example | sudo tee "$ESP/m1n1/j613-standalone.conf" >/dev/null
+```
+
+Shut down, unplug the Hackintosh cable, start "Windows 11" from the boot picker.
+Expected: Windows on the Air's screen with the keyboard (trackpad off in this first try).
+The log is `m1n1/j613-standalone.log` on that ESP.
+
+Way back (boot-loop or anything odd): hold the power button for the boot picker, start
+macOS, then `sudo rm "$ESP/m1n1/j613-standalone.conf"` (back to "Running proxy...") or
+`sudo scripts/install-esp.sh restore --disk disk0s4` (the old boot.bin).
+
 # J613: build 56, two runs (EXP-20261207-064, EXP-20261207-065)
 
 Build 55's run (if it has not run yet) with the new keyboard/trackpad driver (palm rule,
