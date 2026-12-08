@@ -313,6 +313,22 @@ def test_binary_madt(tables):
     assert set(other) == {0x0C, 0x0E, 0x0F}
 
 
+def _pptt_nodes(pptt):
+    """{offset: ('proc', flags, parent, acpi_id, [resources]) | ('cache', fields...)}"""
+    nodes = {}
+    for off, typ, st in _subtables(pptt, 36):
+        if typ == 0:
+            _, ln, _, flags, parent, acpi_id, nres = struct.unpack_from("<BBHIIII", st)
+            assert ln == 20 + 4 * nres
+            res = list(struct.unpack_from(f"<{nres}I", st, 20))
+            nodes[off] = ("proc", flags, parent, acpi_id, res)
+        else:
+            assert typ == 1 and len(st) == 28  # ACPI 6.5 Table 5.160, revision 3 (Cache ID)
+            _, _, _, flags, nxt, size, sets, ways, attr, line, cid = struct.unpack_from("<BBHIIIIBBHI", st)
+            nodes[off] = ("cache", flags, nxt, size, sets, ways, attr, line, cid)
+    return nodes
+
+
 def test_binary_pptt(tables):
     _, madt = tables["APIC"]
     eff = {}
@@ -320,12 +336,10 @@ def test_binary_pptt(tables):
         if typ == 0x0B:
             uid = struct.unpack_from("<I", st, 8)[0]
             eff[uid] = st[76]  # Processor Power Efficiency Class
-    _, pptt = tables["PPTT"]
-    nodes = {}
-    for off, typ, st in _subtables(pptt, 36):
-        assert typ == 0
-        _, _, _, flags, parent, acpi_id, nres = struct.unpack_from("<BBHIIII", st)
-        nodes[off] = (flags, parent, acpi_id)
+    rev, pptt = tables["PPTT"]
+    assert rev == 3
+    all_nodes = _pptt_nodes(pptt)
+    nodes = {o: n[1:4] for o, n in all_nodes.items() if n[0] == "proc"}
     leaves = {o: n for o, n in nodes.items() if n[0] & 0x8}
     assert sorted(n[2] for n in leaves.values()) == list(range(8))
     groups = {}
@@ -340,6 +354,57 @@ def test_binary_pptt(tables):
         pflags, pparent, _ = nodes[grand]
         assert pflags & 0x1 and pparent == 0
         assert not pflags & 0x10, "M3 package mixes P and E cores: not identical"
+
+
+# Asahi Linux t8122.dtsi (GPL-2.0+ OR MIT, facts only): per-core L1 and per-cluster L2 sizes.
+T8122_CACHES = {0: {"L1I": 0x20000, "L1D": 0x10000, "L2": 0x400000},     # Sawtooth E (eff 0)
+                1: {"L1I": 0x30000, "L1D": 0x20000, "L2": 0x1000000}}    # Everest P (eff 1)
+
+
+def test_binary_pptt_caches_are_the_t8122_hierarchy(tables):
+    """ACPI 6.5 5.2.30.2: each core owns an L1I and an L1D whose next level is its cluster's
+    unified L2; the L2 is a private resource of the cluster node and the last level here.
+    Only size, type and cache ID are claimed valid (flags 0x1 | 0x10 | 0x80)."""
+    _, madt = tables["APIC"]
+    eff = {}
+    for _, typ, st in _subtables(madt, 44):
+        if typ == 0x0B:
+            eff[struct.unpack_from("<I", st, 8)[0]] = st[76]
+    _, pptt = tables["PPTT"]
+    nodes = _pptt_nodes(pptt)
+    caches = {o: n for o, n in nodes.items() if n[0] == "cache"}
+    assert len(caches) == 2 + 8 * 2
+    ids = [n[8] for n in caches.values()]
+    assert 0 not in ids and len(set(ids)) == len(ids)
+    referenced = []
+    for off, n in nodes.items():
+        if n[0] != "proc":
+            continue
+        _, flags, parent, uid, res = n
+        referenced += res
+        if flags & 0x8:  # core
+            kinds = {}
+            for r in res:
+                c = caches[r]
+                kinds[(c[6] >> 2) & 3] = c
+            assert set(kinds) == {0, 1}, "one L1D (type 0) and one L1I (type 1) per core"
+            want = T8122_CACHES[eff[uid]]
+            assert kinds[1][3] == want["L1I"] and kinds[0][3] == want["L1D"]
+            l2s = {c[2] for c in kinds.values()}
+            assert len(l2s) == 1
+            (l2,) = l2s
+            assert nodes[parent][4] == [l2], "the L1s lead to the cluster's own L2"
+            assert caches[l2][3] == want["L2"] and caches[l2][2] == 0
+            assert (caches[l2][6] >> 2) & 3 == 2  # unified
+        elif flags & 0x2 and parent:  # cluster
+            assert len(res) == 1
+        else:  # package
+            assert res == []
+    assert sorted(referenced) == sorted(caches), "every cache node is somebody's private resource"
+    for c in caches.values():
+        flags, nxt, size, sets, ways, attr, line = c[1:8]
+        assert flags == 0x91
+        assert sets * ways * line == size  # placeholders stay self-consistent
 
 
 def test_binary_gtdt(tables):
@@ -463,3 +528,56 @@ def test_rtc_resolution_is_one_hz():
     24 MHz counter frequency Windows would otherwise take as the RTC's resolution."""
     rtc = (MU / "Silicon/Apple/AppleSiliconPkg/Library/VirtualRealTimeClockLib/VirtualRealTimeClockLib.c").read_text()
     assert re.findall(r"Capabilities->Resolution\s*=\s*([^;]+);", rtc) == ["1"]
+
+
+# ---------------------------------------------------------------- SMBIOS identity
+
+SMBIOS_DXE = MU / "Silicon/Apple/AppleSiliconPkg/Drivers/SmbiosInfoDxe"
+APPLE_DEC = MU / "Silicon/Apple/AppleSiliconPkg/AppleSiliconPkg.dec"
+
+
+def _string_pcds(*paths):
+    """Last value wins, in include order, of every VOID*/UINT16 PCD set in these DSC files."""
+    out = {}
+    for path in paths:
+        for line in path.read_text().splitlines():
+            m = re.match(r'\s*gAppleSiliconPkgTokenSpaceGuid\.(PcdSmbios\w+)\|("[^"]*"|\d+)', line)
+            if m:
+                out[m.group(1)] = m.group(2).strip('"') if m.group(2).startswith('"') else int(m.group(2))
+    return out
+
+
+def test_smbios_reads_every_identity_pcd_it_declares():
+    src = (SMBIOS_DXE / "SmbiosInfoDxe.c").read_text()
+    inf = (SMBIOS_DXE / "SmbiosInfoDxe.inf").read_text()
+    dec = APPLE_DEC.read_text()
+    used = set(re.findall(r"(?:PcdGetPtr|FixedPcdGet16) \((PcdSmbios\w+)\)", src))
+    assert used == {"PcdSmbiosSystemModel", "PcdSmbiosSystemModelNumber", "PcdSmbiosSystemSku",
+                    "PcdSmbiosSystemFamily", "PcdSmbiosCpuModel", "PcdSmbiosCpuIdentifier",
+                    "PcdSmbiosCpuMaxSpeedMhz"}
+    for pcd in used:
+        assert f"gAppleSiliconPkgTokenSpaceGuid.{pcd}\n" in inf, pcd
+        assert re.search(rf"gAppleSiliconPkgTokenSpaceGuid\.{pcd}\|", dec), pcd
+    # string slots: Type 1 has six strings, Type 4 four; the code writes inside them
+    t1 = re.search(r"CHAR8 \*mSysInfoType1Strings\[\] = \{(.*?)\};", src, re.S).group(1)
+    t4 = re.search(r"CHAR8 \*mProcessorInfoType4Strings\[\] = \{(.*?)\};", src, re.S).group(1)
+    assert t1.count('"') == 12 and t4.count('"') == 8
+    assert max(int(i) for i in re.findall(r"mSysInfoType1Strings\[(\d)\] =", src)) <= 5
+    assert max(int(i) for i in re.findall(r"mProcessorInfoType4Strings\[(\d)\] =", src)) <= 3
+    # an empty PCD string must not end the string set early
+    assert src.count("SmbiosPcdString (PcdGetPtr") == 6
+
+
+def test_j613_smbios_identity_is_the_m3_air():
+    pcds = _string_pcds(APPLE_DEC, MU / "Platform/MacBookAirFamilyPkg/MacBookAirFamily.dsc.inc",
+                        T8122 / "T8122FamilyPkg.dsc.inc", J613 / "MacBookAirM3J613.dsc")
+    assert pcds["PcdSmbiosSystemModel"] == "MacBook Air (13-inch, M3, 2024)"
+    assert pcds["PcdSmbiosSystemModelNumber"] == "Mac15,12"  # m1n1 on this machine (EXP 2026-11-05)
+    assert pcds["PcdSmbiosSystemFamily"] == "MacBook Air"
+    assert pcds["PcdSmbiosSystemSku"] == "J613"
+    assert (pcds["PcdSmbiosCpuModel"], pcds["PcdSmbiosCpuIdentifier"]) == ("Apple M3", "T8122")
+    # Asahi t8122.dtsi everest_opp opp20 = 4056 MHz, the M3's top operating point
+    assert pcds["PcdSmbiosCpuMaxSpeedMhz"] == 4056
+    for v in pcds.values():
+        assert v != "" and (not isinstance(v, str) or (v.isascii() and len(v) < 64))
+    assert "Mac15,12" in (ROOT / "investigation/EXPERIMENTS.md").read_text()
