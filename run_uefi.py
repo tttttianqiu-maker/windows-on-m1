@@ -86,6 +86,13 @@ defaults = {
     "fb_height": layout.virtual_fb_height,
     "guest_ram_end": layout.ram_end,
 }
+# `j613 display notch|probe` (tools/j613/display.py): notch = a 16:10 guest surface that m1n1
+# mirrors below the panel's notch rows (unless --fb-height says otherwise).
+from tools.j613 import display as _display
+_disp_notch, _disp_probe = _display.switches(os.environ, pathlib.Path(__file__).resolve().parent / "firmware")
+if _disp_notch and args.fb_height is None:
+    defaults["fb_height"] = _display.notch_safe_height(args.fb_width or layout.virtual_fb_width,
+                                                       layout.virtual_fb_height)
 for name, value in defaults.items():
     if getattr(args, name) is None:
         setattr(args, name, value)
@@ -383,6 +390,7 @@ def configure_display_consumers():
         if p.hv_fb_stream_config(fb.base, fb.size, fb.width, fb.height, fb.stride) != 1:
             raise RuntimeError("m1n1 rejected the virtual framebuffer mapping")
         print(f"Asynchronous framebuffer stream enabled: {fb.size / (1 << 20):.2f} MiB/frame")
+    _display.run(p, _disp_notch, _disp_probe, hv.phys_base, mem_top)  # `j613 display`
     if profile.virtual_display and screen_on:
         # `j613 screen on`: m1n1 also copies the guest framebuffer into the boot
         # framebuffer that is still scanning out on the internal panel (no DCP calls).
