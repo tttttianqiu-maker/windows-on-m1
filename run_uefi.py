@@ -148,6 +148,23 @@ from tools.launch_contract import encode_record
 iface = UartInterface()
 p = M1N1Proxy(iface, debug=False)
 bootstrap_port(iface, p)
+# `j613 cpu fixed|auto`: m1n1 may set the T8122 clusters in cpufreq_init() below (fixed
+# E 2268 / P 2172 MHz); auto also runs its governor (guest load + SMC die temperatures).
+# Off by default: iBoot's clocks (tools/j613/cpu.py, docs/J613-GLASS-R3-cpufreq.md).
+try:
+    from tools.j613 import cpu as _cpu
+    _cpu_mode = _cpu.mode_from(os.environ, pathlib.Path(__file__).resolve().parent / "firmware")
+except ValueError as e:
+    print(f"WARNING: {e}; CPU clocks stay at iBoot's")
+    _cpu_mode = 0
+if _cpu_mode:
+    try:
+        if p.hv_cpufreq_mode(_cpu_mode) == 1:
+            print(f"CPU clocks: {_cpu.describe(_cpu_mode)} (hv.log 'cpufreq:')")
+        else:
+            print("WARNING: m1n1 refused the CPU clock mode (hv.log 'cpufreq:')")
+    except Exception as e:  # older m1n1 without P_HV_CPUFREQ_MODE
+        print(f"WARNING: this m1n1 cannot set the CPU clocks ({e})")
 cpufreq_result = p.cpufreq_init()
 if cpufreq_result != 0:
     if not args.allow_unsupported_cpufreq:
