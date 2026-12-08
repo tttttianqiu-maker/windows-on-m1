@@ -108,6 +108,23 @@ case "${1:-help}" in
                "")   [ -e firmware/lid ] && echo "lid: $(cat firmware/lid)" || echo "lid: off" ;;
                *)    echo "j613 lid on|poll|off"; exit 1 ;;
            esac ;;
+    #: usbio diag|gblhost|bt [...]|off  experimental USB/Bluetooth checks: diag = read-only USB2
+    #:                  PHY lines (with usb reset/hotplug), gblhost = + ADT host list (with
+    #:                  usb tunables), bt = read-only Bluetooth probe (with wifi probe|boot)
+    usbio) mkdir -p firmware
+           shift
+           case "${1:-}" in
+               "")  [ -e firmware/usbio ] && echo "usbio: $(cat firmware/usbio)" || echo "usbio: off" ;;
+               off) rm -f firmware/usbio; echo "usbio off" ;;
+               *)   for w in "$@"; do
+                        case "$w" in diag|gblhost|bt) ;; *) echo "j613 usbio diag|gblhost|bt [...]|off"; exit 1 ;; esac
+                    done
+                    echo "$*" > firmware/usbio
+                    echo "usbio: $* for the next runs (experimental; hv.log 'usb: diag:' and 'bt:')"
+                    case " $* " in *" gblhost "*) [ -e firmware/usb-tunables ] || echo "note: gblhost acts only with: j613 usb tunables" ;; esac
+                    case " $* " in *" bt "*) [ -e firmware/wifi-probe ] || [ -e firmware/wifi-boot ] || echo "note: bt needs: j613 wifi probe" ;; esac
+                    case " $* " in *" diag "*) [ -e firmware/usb-reset ] || [ -e firmware/usb-tunables ] || [ -e firmware/usb-hotplug ] || echo "note: diag logs with: j613 usb reset (or tunables, hotplug)" ;; esac ;;
+           esac ;;
     #: wifi probe|boot|off  built-in Wi-Fi test: probe = PCIe link, chip, OTP; boot = + firmware
     #: wifi add "<name>"  save a network (password asked twice, not shown); up to 8, the
     #:                    strongest one in range is joined (WPA3 or WPA2), reconnects itself

@@ -434,6 +434,26 @@ elif mtp_fw and pathlib.Path(mtp_fw).is_file():
 elif args.mtp_firmware:
     raise SystemExit(f"--mtp-firmware {args.mtp_firmware} not found")
 
+# `j613 usbio diag|gblhost|bt`: read-only USB2 PHY lines, the ADT host-role DWC3 globals
+# list with the tunables, the read-only Bluetooth probe after the Wi-Fi probe (below).
+# Experimental, off by default (tools/j613/usbio.py, docs/J613-GLASS-R3-usbio.md).
+try:
+    from tools.j613 import usbio as _usbio
+    _usbio_mode = _usbio.mode_from(os.environ, pathlib.Path(__file__).resolve().parent / "firmware")
+except ValueError as e:
+    print(f"WARNING: {e}; usbio stays off")
+    _usbio_mode = None
+if _usbio_mode:
+    try:
+        if _usbio_mode.bits and p.hv_usbio(_usbio.OP_MODE, _usbio_mode.bits) != 1:
+            print("WARNING: m1n1 rejected the usbio mode")
+        print(f"usbio: {_usbio.describe(_usbio_mode)} (hv.log 'usb: diag:' / 'bt:')")
+        if _usbio_mode.bits:
+            for _l in _usbio.format_rows(_usbio.inventory(_usbio.props_from_adt(u.adt))):
+                print(f"usbio: ADT {_l}")
+    except Exception as e:  # older m1n1 without P_HV_USBIO
+        print(f"WARNING: this m1n1 cannot do usbio ({e})")
+
 # `j613 usb reset`: Linux-ordered guest-port PHY + DWC3 reset when the guest OS resets
 # the xHCI (m1n1 usb_guest_port_reset_ordered). Experimental, off by default.
 # `j613 usb tunables`: the same reset, then the ADT DRD controller tunables (mode bit 1).
@@ -613,6 +633,13 @@ if _wifi_mode in ("probe", "boot"):
                     print('Wi-Fi: no network saved (`j613 wifi add "<name>"`), not joining')
     except Exception as e:  # older m1n1 without P_HV_WIFI, or no firmware files
         print(f"WARNING: Wi-Fi bring-up skipped ({type(e).__name__}: {e})")
+
+if _usbio_mode and _usbio_mode.bt:  # `j613 usbio bt`: after the Wi-Fi probe above
+    try:
+        print(f"Bluetooth probe: {'OK' if p.hv_usbio(_usbio.OP_BT_PROBE) == 1 else 'FAILED'} "
+              f"(read-only; hv.log 'bt:' lines)")
+    except Exception as e:  # older m1n1 without P_HV_USBIO
+        print(f"WARNING: this m1n1 cannot probe Bluetooth ({e})")
 
 # Guest clock: Mu's RTC (AppleSiliconPkg VirtualRealTimeClockLib) reads ADT /chosen
 # "wom-wall-clock" = (local seconds since 1970, the Air's CNTPCT at that moment) once
