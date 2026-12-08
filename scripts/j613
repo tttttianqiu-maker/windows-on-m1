@@ -134,6 +134,18 @@ case "${1:-help}" in
                "")   [ -e firmware/lid ] && echo "lid: $(cat firmware/lid)" || echo "lid: off" ;;
                *)    echo "j613 lid on|poll|off"; exit 1 ;;
            esac ;;
+    #: m3 <name>|off|list  opt-in M3 CPU tuning for SError tests, ONE at a time
+    #:                  (p-chickens e-chickens dc-mva siq cntrdir wfi-ret nex-pg acc-bp)
+    m3)    mkdir -p firmware
+           case "${2:-}" in
+               off)  rm -f firmware/m3-tune; echo "M3 tuning off" ;;
+               list) echo "p-chickens e-chickens dc-mva siq cntrdir wfi-ret nex-pg acc-bp (docs/J613-GLASS-R3-mcc.md)" ;;
+               p-chickens|e-chickens|dc-mva|siq|cntrdir|wfi-ret|nex-pg|acc-bp)
+                     echo "$2" > firmware/m3-tune
+                     echo "M3 tuning $2 for the next runs (experimental); after a run: grep 'M3 tune\|SError' hv.log; undo: j613 m3 off" ;;
+               "")   [ -e firmware/m3-tune ] && echo "m3: $(cat firmware/m3-tune)" || echo "m3: off" ;;
+               *)    echo "j613 m3 <name>|off|list"; exit 1 ;;
+           esac ;;
     #: wifi probe|boot|off  built-in Wi-Fi test: probe = PCIe link, chip, OTP; boot = + firmware
     #: wifi add "<name>"  save a network (password asked twice, not shown); up to 8, the
     #:                    strongest one in range is joined (WPA3 or WPA2), reconnects itself

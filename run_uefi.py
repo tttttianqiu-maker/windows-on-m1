@@ -282,6 +282,21 @@ def unattended_control(*_args, **_kwargs):
 
 hv.run_shell = unattended_control
 
+# `j613 m3 <name>`: opt-in T8122 CPU tuning, one piece at a time (tools/j613/m3tune.py,
+# docs/J613-GLASS-R3-mcc.md). Sent before hv.init() so the secondaries take it at start.
+try:
+    from tools.j613 import m3tune as _m3
+    _m3_mask = _m3.mask_from(os.environ, pathlib.Path(__file__).resolve().parent / "firmware")
+except ValueError as e:
+    print(f"WARNING: {e}; M3 tuning stays off")
+    _m3_mask = 0
+if _m3_mask:
+    try:
+        _ok = p.hv_m3_tune(_m3_mask) == 1
+        print(f"M3 tuning: {_m3.describe(_m3_mask)} {'ON' if _ok else 'REFUSED'} (hv.log 'M3 tune:')")
+    except Exception as e:  # older m1n1 without P_HV_M3_TUNE
+        print(f"WARNING: this m1n1 cannot apply M3 tuning ({e})")
+
 hv.init()
 capture_contract(1, 2)
 # hv_init() installs the in-hypervisor xHCI MMIO diagnostic hook.  Keep the final
