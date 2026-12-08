@@ -64,6 +64,12 @@ SW=""
 [ -e firmware/kbdlight ] && SW="$SW kbdlight=$(cat firmware/kbdlight 2>/dev/null)"
 [ -e firmware/lid ] && SW="$SW lid=$(cat firmware/lid 2>/dev/null)"
 [ -e firmware/clock ] && SW="$SW clock=$(cat firmware/clock 2>/dev/null)"
+[ -e firmware/sensors ] && SW="$SW sensors=on"
+[ -e firmware/display-notch ] && SW="$SW display-notch=on"
+[ -e firmware/display-probe ] && SW="$SW display-probe=on"
+[ -e firmware/m3-tune ] && SW="$SW m3=$(cat firmware/m3-tune 2>/dev/null)"
+[ -e firmware/usbio ] && SW="$SW usbio=$(cat firmware/usbio 2>/dev/null | tr ' ' +)"
+[ -e firmware/pmp ] && SW="$SW pmp=$(cat firmware/pmp 2>/dev/null)"
 if [ -e firmware/wifi-boot ]; then SW="$SW wifi=boot"; elif [ -e firmware/wifi-probe ]; then SW="$SW wifi=probe"; fi
 [ -e firmware/wifi-boot ] && [ -e firmware/wifi-probe ] &&
     fail "both Wi-Fi switches set (wifi-boot and wifi-probe)" "j613 wifi boot   (or: j613 wifi probe)"

@@ -262,6 +262,12 @@ except ValueError as e: sys.exit(str(e))' "$2"; } || exit 1
            [ -e firmware/kbdlight ] && echo "kbdlight   : on (experimental)" || echo "kbdlight   : off"
            [ -e firmware/lid ] && echo "lid        : $(cat firmware/lid) (experimental)" || echo "lid        : off"
            [ -e firmware/clock ] && echo "clock      : $(cat firmware/clock) (j613 clock on = real time)" || echo "clock      : real time"
+           [ -e firmware/sensors ] && echo "sensors    : on (experimental)" || echo "sensors    : off"
+           [ -e firmware/display-notch ] && echo "display notch: on (experimental)"
+           [ -e firmware/display-probe ] && echo "display probe: on (experimental)"
+           [ -e firmware/m3-tune ] && echo "M3 tuning  : $(cat firmware/m3-tune) (experimental)" || echo "M3 tuning  : off"
+           [ -e firmware/usbio ] && echo "usbio      : $(cat firmware/usbio) (experimental)" || echo "usbio      : off"
+           [ -e firmware/pmp ] && echo "PMP        : $(cat firmware/pmp) (experimental)" || echo "PMP        : off"
            if [ -e firmware/wifi-boot ]; then echo "Wi-Fi      : boot (experimental)"
            elif [ -e firmware/wifi-probe ]; then echo "Wi-Fi      : probe (experimental)"; else echo "Wi-Fi      : off"; fi
            [ -d firmware/wifi ] && echo "Wi-Fi fw   : $(ls -d firmware/wifi/C-* 2>/dev/null | wc -l | tr -d ' ') macOS folder(s)" || echo "Wi-Fi fw   : absent (j613 wififw)"
