@@ -41,15 +41,38 @@ Nothing here has run on hardware.
    defensive: there is no evidence that the reads fault. An asynchronous
    SError would still not be caught.
 
+3. **Memory kept after an RTKit boot timeout** (m1n1
+   4021de0a5542dd7e5d44ccd3e91be55d6d926c00, CHG-20261208-112). rtkit_boot()
+   starts the coprocessor and answers its buffer requests during the power-on
+   wait. Since round 3 that wait gives up after 10 s (rtkit.c:707). After it
+   gave up, MTP (hv_mtp.c:138-154), SMC, DCP and NVMe freed those buffers and
+   shut the DART/IOVA/SART down while the firmware could still be writing to
+   them. That is DMA into freed memory, which can cause SErrors. Before round
+   3, rtkit_boot hung here instead.
+   - Now rtkit_boot_keeps_dma() reports such a failure: a timeout, or a
+     recv/send error in the wait without a crash.
+   - Those callers then keep everything, log one line, and do not boot that
+     coprocessor again in this m1n1 run.
+   - NVMe's ensure_shutdown path still resets ANS, as before, and frees
+     nothing.
+   - Failures before the wait (no buffer handed out yet) and crashes keep the
+     old free path.
+   - The decision is in src/rtkit_boot_policy.h, tested by
+     tests/rtkit_boot_policy_test.c.
+   - Log line: `<dev>: RTKit boot timed out; buffers kept (coprocessor may
+     still run)`, where `<dev>` is hv_mtp, SMC, dcp or nvme.
+   - Not covered: SMC failures after a successful boot (endpoint start,
+     INITIALIZE) still free, as upstream does.
+4. **PMP timeout: kept at 10 s.** PMP never freed anything after its start
+   (hv_pmp.c:750 only marks it FAILED), so the short timeout is not a memory
+   problem for PMP. Linux waits 20 s (hv_pmp.c:37). For PMP, 20 s would be
+   safer: the start cannot be undone, so giving up on firmware that needs 10
+   to 20 s means a reboot. Waiting longer only costs 10 more seconds of
+   hv_start in the failure case. Not changed, as asked. Unverified how long
+   the J613's PMP firmware really takes.
+
 ## Doubts (not changed)
 
-- rtkit.c:707-716: the new 10 s power-on timeout returns false after the
-  ASC CPU is already running. hv_mtp.c:138-154 then frees the RTKit
-  buffers and shuts the DART down while the coprocessor may still be
-  running, which could mean DMA into freed memory. This needs power-on to
-  take more than 10 s; before the timeout, that case hung forever.
-- hv_pmp.c:37: Linux waits 20 s for PMP, but rtkit_boot now gives up at
-  10 s. PMP is opt-in.
 - dcp.c:218: when rtkit_boot fails, the code jumps to out_iovad and the
   rtkit is never freed (a leak). Upstream has the same code. DCP is not on
   the default path.
@@ -97,10 +120,10 @@ Nothing here has run on hardware.
 ## Hardware check (build 58, all switches off)
 
 1. Run `j613 go`.
-2. Run `grep -E "mem_size_act|MCC:|Unmapping|read faulted" hv.log`.
+2. Run `grep -E "mem_size_act|MCC:|Unmapping|read faulted|buffers kept" hv.log`.
 3. Pass: a non-zero `mem_size_act:`, the line `MCC: TZ windows cover iBoot's
    ADT TZ carveouts`, `MMU: Unmapping TZn region at 0x103f...` lines, and no
    `outside DRAM` or `read faulted` lines.
 4. Fail: `TZn region ... is outside DRAM` (the decode is still wrong),
-   `read faulted` (keep the guard and send the log), or `mem_size_act: 0x0`
+   `read faulted` (keep the guard and send the log), `buffers kept` (a coprocessor did not power on within 10 s: send the log), or `mem_size_act: 0x0`
    (see startup.c:154 above).
