@@ -36,6 +36,7 @@ tz=CET-1CEST,M3.5.0,M10.5.0/3
 battery=off
 kbdlight=off
 usb_reset=off
+usb_tunables=off
 
 # Built-in Wi-Fi (`j613 wifi ...`, docs/J613-STANDALONE.md "Wi-Fi"):
 #   off   nothing Wi-Fi runs, Windows has no adapter
