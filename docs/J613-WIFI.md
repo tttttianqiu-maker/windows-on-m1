@@ -113,9 +113,14 @@ which firmware files the next run picks).
 | `wlan: link back without a new join (firmware roam)` | the firmware got it back itself |
 | `wlan: signal: RSSI -61 dBm, rate 433.3 Mbit/s, channel 36 (5 GHz), N reconnect(s)` | every 60 s while connected |
 | `wlan: escan v3 refused (...), trying v1` | older scan interface; remembered for the run |
+| `wlan: TX flowring delete not answered in 1 s; recreating as ring 3` (or 2) | m1n1 made a new TX ring on the other ring id while the firmware still flushes the old one (round 4) |
 | `wlan: late TX flowring 2 delete completion (...): N old buffers freed, current ring kept` | the firmware answered a delete after m1n1 had made a new ring (harmless now) |
+| `wlan: TX flowring N delete completion, no delete of that ring pending: ignored` | a delete answer for a ring id m1n1 is not deleting (should not happen) |
+| `wlan: msgbuf up: ..., rx offset N, ...` | the firmware's rx_dataoffset; anything but 0 is untested on hardware |
+| `wlan: firmware console at ... outside the N KiB TCM window: not read` | the console pointer was bad; m1n1 does not read it (round 4) |
 | `wlan: TX flowring delete (generation G) not answered in 5000 ms; N buffers reclaimed` | the firmware never answered a delete |
 | `vnet: BAR0 at ...` | UEFI/Windows enumerated the adapter |
+| `vnet: BAR0 at ... refused (outside the PCI window or over the NVMe BAR): not decoded` | UEFI/Windows put the adapter's BAR somewhere m1n1 will not map (round 4) |
 | `vnet: guest driver up` | NetKVM started |
 | `vnet: guest driver up, link up, speed N Mbit/s, rx N ..., tx M ...` (every 60 s) | traffic both ways, link speed |
 | `vnet: device error (...): NEEDS_RESET` | ring/address problem between NetKVM and m1n1 |
@@ -126,7 +131,8 @@ which firmware files the next run picks).
 - WPA2-Personal and WPA3-Personal (SAE) only. Not supported, logged as `skipped: <why>`:
   enterprise / 802.1X (eduroam, company networks), open networks and captive portals,
   WEP, WPA1, TKIP-only networks, OWE, PSK-SHA256-only and WPA2 networks that require PMF,
-  and 6 GHz access points (they need SAE hash-to-element, not set up here; a network that
+  networks that offer only 802.11r fast transition (FT-PSK / FT-SAE without plain PSK/SAE;
+  logged as `802.11r (FT) only (not supported)`), and 6 GHz access points (they need SAE hash-to-element, not set up here; a network that
   is also on 2.4/5 GHz is joined there). A 6 GHz-only network is never joined.
 - WPA3-only networks need firmware with SAE (the log line above) and the password: a
   network saved as 64 hex digits (a raw WPA2 key) can only do WPA2.
