@@ -495,6 +495,13 @@ if _lid_mode:
     except Exception as e:  # older m1n1 without P_HV_LID_MODE
         print(f"WARNING: this m1n1 cannot serve the lid switch + power button ({e})")
 
+# `j613 sensors on`: SMC temperatures/power read-only -> AVHD +0x200 (hv_sensors.c). Off by default.
+if os.environ.get("J613_SENSORS") == "1" or (pathlib.Path(__file__).resolve().parent / "firmware" / "sensors").exists():
+    try:
+        print("SMC sensors (read-only, hv.log 'sensors:'): " + ("ON" if p.hv_sensors_mode(1) == 1 else "FAILED"))
+    except Exception as e:  # older m1n1 without P_HV_SENSORS
+        print(f"WARNING: this m1n1 cannot serve the SMC sensors ({e})")
+
 # `j613 kbdlight on [level]`: m1n1 drives the keyboard backlight (fpwm1) and takes
 # Fn+F5/Fn+F6 for darker/brighter. Experimental, off by default.
 _kbl = pathlib.Path(__file__).resolve().parent / "firmware" / "kbdlight"

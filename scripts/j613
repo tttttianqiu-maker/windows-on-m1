@@ -95,6 +95,14 @@ case "${1:-help}" in
                off) rm -f firmware/battery; echo "Windows battery off" ;;
                *)   [ -e firmware/battery ] && echo "battery: on" || echo "battery: off" ;;
            esac ;;
+    #: sensors on|off  experimental SMC temperatures/power, read-only (hv.log 'sensors:')
+    sensors) mkdir -p firmware
+           case "${2:-}" in
+               on)  touch firmware/sensors; echo "SMC sensors ON for the next runs (read-only; after a run: j613 hv | grep sensors:)" ;;
+               off) rm -f firmware/sensors; echo "SMC sensors off" ;;
+               "")  [ -e firmware/sensors ] && echo "sensors: on" || echo "sensors: off" ;;
+               *)   echo "j613 sensors on|off"; exit 1 ;;
+           esac ;;
     #: lid on|poll|off  experimental lid switch + power button in Windows (m1n1 reads the SMC;
     #:                  set Windows' lid action to "Do nothing": docs/J613-LID.md)
     lid)   mkdir -p firmware

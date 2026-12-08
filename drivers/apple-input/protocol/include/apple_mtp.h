@@ -132,8 +132,52 @@ struct ai_mtp_slot {
     int32_t y;
 };
 
+/*
+ * Optional palm rules, all OFF by default (Windows' own Settings > Touchpad >
+ * "Touchpad sensitivity" already holds back touches while typing, using the
+ * Confidence bit this tracker reports). Ported from Aurora Silicon Glass
+ * drivers/AppleSpiHid/AppleTrackpadPrecision.c (SPDX MIT, unified-windows
+ * ba7ea4b; used by AppleMtpHid 0.2.8+ on J516c / J813): the rules, not the
+ * code, reimplemented on this tracker (per slot, no path-ID bitmaps).
+ *   typing_delay_ms: each new key press opens a window this long; a contact
+ *     that touches down inside it is a palm for its whole life (Glass default
+ *     300 ms). 0 = off.
+ *   edge_zone_percent: inside that window, a contact in the left or right
+ *     strip this wide (percent of the pad width, at most 35) is a palm even
+ *     when it was already pointing (Glass default 10). 0 = off; no effect
+ *     without typing_delay_ms.
+ *   suppress_palm_click: a click that starts while only palms touch is not
+ *     reported until the button comes up again.
+ * UNVERIFIED on J613: Glass verified these on M3 Max / M5 pads only.
+ */
+#define AI_MTP_TYPING_DELAY_MAX_MS 2000u
+#define AI_MTP_EDGE_ZONE_MAX_PERCENT 35u
+
+struct ai_mtp_palm_options {
+    uint16_t typing_delay_ms;
+    uint8_t edge_zone_percent;
+    bool suppress_palm_click;
+};
+
+struct ai_mtp_palm_counters {
+    uint32_t typing;          /* contacts made palms by the typing window */
+    uint32_t edge;            /* pointing contacts made palms in an edge strip */
+    uint32_t clicks;          /* clicks held back (only palms down) */
+};
+
 struct ai_mtp_tracker {
     struct ai_mtp_slot slots[AI_MTP_MAX_FINGERS];
+    /* kept by ai_mtp_tracker_reset */
+    struct ai_mtp_palm_options options;
+    bool edge_valid;
+    int32_t edge_left;        /* x below this is the left strip */
+    int32_t edge_right;       /* x above this is the right strip */
+    struct ai_mtp_palm_counters counters;
+    /* cleared by ai_mtp_tracker_reset */
+    bool key_seen;
+    uint64_t last_key_ms;
+    bool button_down;         /* physical button in the last frame */
+    bool button_held_back;    /* this press started with only palms down */
 };
 
 struct ai_mtp_out_contact {
@@ -166,6 +210,33 @@ enum ai_status ai_mtp_touch_decode(const uint8_t *report, size_t length,
 enum ai_status ai_mtp_tracker_update(struct ai_mtp_tracker *tracker,
                                      const struct ai_mtp_frame *frame,
                                      struct ai_mtp_out_frame *out);
+/*
+ * Same, with the time (any monotonic millisecond clock, the one given to
+ * ai_mtp_tracker_note_key) for the typing window. ai_mtp_tracker_update has
+ * no clock and never applies the typing window or the edge strips.
+ */
+enum ai_status ai_mtp_tracker_update_at(struct ai_mtp_tracker *tracker,
+                                        const struct ai_mtp_frame *frame,
+                                        uint64_t now_ms,
+                                        struct ai_mtp_out_frame *out);
+/*
+ * Set the optional palm rules (clamped to the maxima above). axes gives the
+ * pad's x range for the edge strips; without valid axes the strips are off.
+ */
+void ai_mtp_tracker_configure(struct ai_mtp_tracker *tracker,
+                              const struct ai_mtp_palm_options *options,
+                              const struct ai_trackpad_axis_contract *axes);
+/* A new key press at now_ms (ai_mtp_keyboard_new_key). */
+void ai_mtp_tracker_note_key(struct ai_mtp_tracker *tracker, uint64_t now_ms);
+/*
+ * Keyboard report 1 of the AVHD guest keyboard (id, modifiers, reserved, six
+ * key usages, vendor byte): true when a key usage is down that was not down
+ * in the last report (last[6], updated). Modifiers alone, released keys and
+ * the rollover error report (usage 1 in every slot) are no new key press
+ * (Glass AppleKeyboardDetectNewKeyPress rule).
+ */
+bool ai_mtp_keyboard_new_key(uint8_t last[6], const uint8_t *report, size_t length);
+
 /* Frame that reports every admitted contact as lifted (input mode switch, Dx). */
 void ai_mtp_tracker_release(const struct ai_mtp_tracker *tracker,
                             struct ai_mtp_out_frame *out);

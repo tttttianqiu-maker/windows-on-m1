@@ -171,6 +171,9 @@ NTSTATUS AiTrackpadVhfStart(PAI_DEVICE_CONTEXT Context)
                                  &Context->TrackpadAxisContract))
         return STATUS_DEVICE_PROTOCOL_ERROR;
     AiTrackpadRecordAxisDiagnostics(Context);
+    /* optional palm rules: the edge strips need the pad's x range */
+    ai_mtp_tracker_configure(&Context->MtpTracker, &Context->PalmOptions,
+                             &Context->TrackpadAxisContract);
 
     /* A new device starts in mouse mode with everything reported (Microsoft defaults). */
     KeInitializeSpinLock(&Context->TrackpadVhf.FeatureLock);

@@ -114,6 +114,9 @@ typedef struct _AI_DEVICE_CONTEXT {
     ULONG StaleReportsDiscarded;
     struct ai_mtp_tracker MtpTracker;
     struct ai_mtp_mouse_state MtpMouse;
+    /* optional palm rules (registry Parameters, all off by default) */
+    struct ai_mtp_palm_options PalmOptions;
+    UCHAR KeyboardLastKeys[6];    /* new key press detection (typing window) */
 #endif
 } AI_DEVICE_CONTEXT, *PAI_DEVICE_CONTEXT;
 
@@ -193,6 +196,9 @@ VOID AiVhfFrontendQuiesce(PAI_DEVICE_CONTEXT Context);
 NTSTATUS AiTrackpadPipelineProcessMtp(PAI_DEVICE_CONTEXT Context,
                                       const UCHAR *Report, SIZE_T Length);
 VOID AiTrackpadPipelineQuiesce(PAI_DEVICE_CONTEXT Context);
+/* An accepted keyboard report: opens the typing window on a new key press. */
+VOID AiTrackpadPipelineNoteKeyboard(PAI_DEVICE_CONTEXT Context,
+                                    const UCHAR *Report, SIZE_T Length);
 /* Forward the keyboard LED byte to m1n1 (AVHD VERSION 2+); any IRQL <= DISPATCH. */
 VOID AiAvhdWriteKeyboardLeds(PAI_DEVICE_CONTEXT Context, UCHAR Leds);
 #endif

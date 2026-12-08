@@ -28,6 +28,43 @@ static BOOLEAN AiReadParameter(WDFDRIVER Driver, PCWSTR Name, BOOLEAN Default)
     return value == 0 ? FALSE : TRUE;
 }
 
+/* A DWORD parameter, Default when absent; values above Maximum count as absent. */
+static ULONG AiReadParameterULong(WDFDRIVER Driver, PCWSTR Name, ULONG Default,
+                                  ULONG Maximum)
+{
+    UNICODE_STRING value_name;
+    WDFKEY parameters_key;
+    ULONG value = Default;
+    NTSTATUS status;
+
+    status = WdfDriverOpenParametersRegistryKey(
+        Driver, KEY_READ, WDF_NO_OBJECT_ATTRIBUTES, &parameters_key);
+    if (!NT_SUCCESS(status))
+        return Default;
+    RtlInitUnicodeString(&value_name, Name);
+    status = WdfRegistryQueryULong(parameters_key, &value_name, &value);
+    WdfRegistryClose(parameters_key);
+    if (!NT_SUCCESS(status) || value > Maximum)
+        return Default;
+    return value;
+}
+
+/*
+ * Optional palm rules (apple_mtp.h struct ai_mtp_palm_options), all off unless
+ * set under Services\AppleMtpInput\Parameters: PalmTypingDelayMs (0..2000),
+ * PalmEdgeZonePercent (0..35), PalmClickSuppression (0/1). Read once per
+ * device start; the touchpad applies them when it is created.
+ */
+static VOID AiReadPalmOptions(WDFDRIVER Driver, PAI_DEVICE_CONTEXT Context)
+{
+    Context->PalmOptions.typing_delay_ms = (uint16_t)AiReadParameterULong(
+        Driver, L"PalmTypingDelayMs", 0u, AI_MTP_TYPING_DELAY_MAX_MS);
+    Context->PalmOptions.edge_zone_percent = (uint8_t)AiReadParameterULong(
+        Driver, L"PalmEdgeZonePercent", 0u, AI_MTP_EDGE_ZONE_MAX_PERCENT);
+    Context->PalmOptions.suppress_palm_click =
+        AiReadParameter(Driver, L"PalmClickSuppression", FALSE) ? true : false;
+}
+
 /*
  * The VHF keyboard and touchpad live as long as this device (vhf_frontend_avhd.c):
  * Microsoft's VhfDelete page recommends deleting them from the cleanup
@@ -83,6 +120,7 @@ NTSTATUS AppleInputCreateDevice(WDFDRIVER Driver, PWDFDEVICE_INIT DeviceInit)
     context->TransportOnly = AiReadParameter(Driver, L"TransportOnly", FALSE);
     context->PublishKeyboard = AiReadParameter(Driver, L"PublishKeyboard", TRUE);
     context->PublishTrackpad = AiReadParameter(Driver, L"PublishTrackpad", TRUE);
+    AiReadPalmOptions(Driver, context);
 
     WDF_OBJECT_ATTRIBUTES_INIT(&lock_attributes);
     lock_attributes.ParentObject = device;
@@ -343,10 +381,41 @@ NTSTATUS AppleInputEvtDeviceD0EntryPostInterruptsEnabled(
     return status;
 }
 
+/*
+ * What the optional palm rules did since the device started (Device
+ * Parameters: PalmTypingRejections, PalmEdgeRejections, PalmClicksSuppressed,
+ * PalmOptions = typing ms | edge percent << 16 | click suppression << 24).
+ */
+static VOID AiAvhdWritePalmCounters(WDFDEVICE Device, PAI_DEVICE_CONTEXT Context)
+{
+    const ULONG none = AI_AVHD_START_NONE;
+    const struct ai_mtp_palm_options *options = &Context->PalmOptions;
+    WDFKEY key;
+
+    if (!NT_SUCCESS(WdfDeviceOpenRegistryKey(Device, PLUGPLAY_REGKEY_DEVICE,
+                                             KEY_WRITE, WDF_NO_OBJECT_ATTRIBUTES,
+                                             &key)))
+        return;
+    AiAvhdRegistryULong(key, L"PalmOptions", none, L"",
+                        (ULONG)options->typing_delay_ms |
+                        ((ULONG)options->edge_zone_percent << 16) |
+                        (options->suppress_palm_click ? 0x01000000u : 0u));
+    AiAvhdRegistryULong(key, L"PalmTypingRejections", none, L"",
+                        Context->MtpTracker.counters.typing);
+    AiAvhdRegistryULong(key, L"PalmEdgeRejections", none, L"",
+                        Context->MtpTracker.counters.edge);
+    AiAvhdRegistryULong(key, L"PalmClicksSuppressed", none, L"",
+                        Context->MtpTracker.counters.clicks);
+    WdfRegistryClose(key);
+}
+
 NTSTATUS AppleInputEvtDeviceD0ExitPreInterruptsDisabled(
     WDFDEVICE Device, WDF_POWER_DEVICE_STATE TargetState)
 {
+    PAI_DEVICE_CONTEXT context = AiGetDeviceContext(Device);
+
     UNREFERENCED_PARAMETER(TargetState);
-    AiTransportStop(AiGetDeviceContext(Device));
+    AiTransportStop(context);
+    AiAvhdWritePalmCounters(Device, context);
     return STATUS_SUCCESS;
 }
