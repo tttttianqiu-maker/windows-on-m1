@@ -39,6 +39,33 @@ usb_reset=off
 # ADT DRD controller tunables after the ordered USB reset (`j613 usb tunables`).
 usb_tunables=off
 
+# USB hot-plug while Windows runs (`j613 usb hotplug`): off, on (implies
+# usb_reset) or watch (log cable events only).
+usb_hotplug=off
+# Read-only USB/Bluetooth checks (`j613 usbio`): off, or diag, gblhost, bt
+# (comma separated; bt needs wifi=probe|boot|on).
+usbio=off
+
+# Lid switch + power button in Windows (`j613 lid`): off, on (SMC events) or
+# poll (SMC read every 2 s). Set Windows' lid action to "Do nothing" (docs/J613-LID.md).
+lid=off
+# SMC temperatures/power, read-only (`j613 sensors`).
+sensors=off
+# T8122 PMP start (`j613 pmp`): off, probe (read-only), start, on (start + CPU
+# memory floor). start/on are one-way until the Air reboots.
+pmp=off
+# CPU clocks (`j613 cpu`): off (iBoot's), fixed (E 2268 / P 2172 MHz) or auto
+# (m1n1 governor: guest load + SMC die temperatures).
+cpu=off
+# M3 CPU tuning for SError tests (`j613 m3`), ONE name at a time: off or one of
+# p-chickens e-chickens dc-mva siq cntrdir wfi-ret nex-pg acc-bp.
+m3=off
+
+# Display (`j613 display`): notch = Windows 2560x1600 below the notch (with
+# screen=on); probe = read-only DCP/DART register lines in the log.
+display_notch=off
+display_probe=off
+
 # Built-in Wi-Fi (`j613 wifi ...`, docs/J613-STANDALONE.md "Wi-Fi"):
 #   off   nothing Wi-Fi runs, Windows has no adapter
 #   probe PCIe link, chip and OTP only (log lines)

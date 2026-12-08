@@ -51,6 +51,19 @@ int main(int argc, char **argv) {
             printf("%d\n", hv_j613_tz_offset_at(&tz, t));
         return 0;
     }
+    if (argc == 3 && !strcmp(argv[1], "switches")) {
+        /* the assisted switches added in round 4: one line, fixed order */
+        FILE *g = fopen(argv[2], "rb");
+        size_t m = fread(text, 1, sizeof(text), g);
+        fclose(g);
+        if (!hv_j613_config_parse(text, m, &c)) {
+            puts("invalid");
+            return 0;
+        }
+        printf("%u %u %u %d %u %u %d %u %d %d\n", c.cpu, c.m3, c.usbio, c.usbio_bt,
+               c.usb_hotplug, c.lid, c.sensors, c.pmp, c.display_notch, c.display_probe);
+        return 0;
+    }
     if (argc != 2)
         return 1;
     FILE *f = fopen(argv[1], "rb");
@@ -98,11 +111,11 @@ def test_example_is_valid_and_off(parser):
 
 def test_example_names_every_switch_the_parser_knows():
     source = (SRC / "hv_j613_config.c").read_text()
-    known = set(re.findall(r'equals\(k, kn, "([a-z_]+)"\)', source))
+    known = set(re.findall(r'equals\(k, kn, "([a-z0-9_]+)"\)', source))
     text = EXAMPLE.read_text()
-    named = set(re.findall(r"^([a-z_]+)=", text, re.M))
+    named = set(re.findall(r"^([a-z0-9_]+)=", text, re.M))
     # alternatives that cannot be active together are shown commented out
-    alternatives = set(re.findall(r"^#([a-z_]+)=", text, re.M))
+    alternatives = set(re.findall(r"^#([a-z0-9_]+)=", text, re.M))
     assert known == named | alternatives
     assert not named & alternatives
 
@@ -212,3 +225,181 @@ def test_log_switch(parser, tmp_path):
     bad = tmp_path / "bad.conf"
     bad.write_text("log=on\n")
     assert run(parser, bad).returncode == 2
+
+
+# ---- round 4: the assisted switches (run_uefi.py / scripts/j613) in the standalone conf ----
+
+def _tool(name):
+    sys.path.insert(0, str(ROOT))
+    try:
+        return __import__(f"tools.j613.{name}", fromlist=["parse"])
+    finally:
+        sys.path.remove(str(ROOT))
+
+
+def _switches(parser, tmp_path, text):
+    conf = tmp_path / "s.conf"
+    conf.write_text(text)
+    out = subprocess.run([str(parser), "switches", str(conf)], capture_output=True, text=True,
+                         check=True).stdout.split()
+    return None if out == ["invalid"] else tuple(map(int, out))
+
+
+def test_example_keeps_every_assisted_switch_off(parser):
+    """cpu m3 usbio bt usb_hotplug lid sensors pmp display_notch display_probe: all off."""
+    res = subprocess.run([str(parser), "switches", str(EXAMPLE)], capture_output=True, text=True,
+                         check=True)
+    assert tuple(map(int, res.stdout.split())) == (0,) * 10
+
+
+# key, tools/j613 module, field index in the "switches" line, words to try
+WORD_SWITCHES = [
+    ("cpu", "cpu", 0, ["off", "0", "fixed", "1", "auto", "2", "turbo", "3", "AUTO"]),
+    ("lid", "lid", 5, ["off", "0", "on", "1", "events", "poll", "2", "3", "yes"]),
+    ("pmp", "pmp", 7, ["off", "0", "probe", "1", "start", "2", "on", "floor", "3", "4", "go"]),
+    ("usb_hotplug", "usb_hotplug", 4,
+     ["off", "0", "on", "1", "hotplug", "watch", "2", "3", "plug"]),
+]
+
+
+@pytest.mark.parametrize("key,module,index,words", WORD_SWITCHES)
+def test_word_switches_match_the_assisted_parsers(parser, tmp_path, key, module, index, words):
+    """The conf takes the words tools/j613/<switch>.py takes (lower case, not empty)."""
+    tool = _tool(module)
+    for word in words:
+        got = _switches(parser, tmp_path, f"{key}={word}\n")
+        try:
+            want = tool.parse(word)
+        except ValueError:
+            assert got is None, word
+            continue
+        if word != word.lower():  # the conf is lower case only, like wifi= and log=
+            assert got is None, word
+            continue
+        assert got is not None and got[index] == want, word
+
+
+@pytest.mark.parametrize("value", [
+    "off", "0", "siq", "p-chickens", "p-chickens,acc-bp", "dc-mva cntrdir", "off,siq",
+    "e-chickens, wfi-ret ,nex-pg", "p-chickens,e-chickens,dc-mva,siq,cntrdir,wfi-ret,nex-pg,acc-bp",
+    "all", "siq,bogus", "chickens",
+])
+def test_m3_matches_m3tune_py(parser, tmp_path, value):
+    tool = _tool("m3tune")
+    got = _switches(parser, tmp_path, f"m3={value}\n")
+    try:
+        want = tool.parse(value)
+    except ValueError:
+        assert got is None
+        return
+    assert got is not None and got[1] == want
+
+
+def test_m3_names_are_m3tune_py_bits():
+    tool = _tool("m3tune")
+    source = (SRC / "hv_j613_config.c").read_text()
+    table = re.search(r"hv_j613_m3_names\[HV_J613_M3_COUNT\] = \{(.*?)\};", source, re.S)[1]
+    names = re.findall(r'"([a-z0-9-]+)"', table)
+    assert {n: 1 << i for i, n in enumerate(names)} == tool.BITS
+    mcc = (SRC / "mcc_check.c").read_text()
+    assert re.findall(r'"([a-z0-9-]+)"', re.search(r"m3_tune_names\[M3_TUNE_COUNT\] = \{(.*?)\};",
+                                                   mcc, re.S)[1]) == names
+
+
+@pytest.mark.parametrize("value", [
+    "off", "0", "diag", "gblhost", "gbl-host", "bt", "diag,bt", "diag gblhost bt", "diag,,bt",
+    "off,diag", "usb", "diag,usb",
+])
+def test_usbio_matches_usbio_py(parser, tmp_path, value):
+    tool = _tool("usbio")
+    got = _switches(parser, tmp_path, f"usbio={value}\n")
+    try:
+        want = tool.parse(value)
+    except ValueError:
+        assert got is None
+        return
+    assert got is not None and (got[2], bool(got[3])) == (want.bits, want.bt)
+
+
+def test_empty_values_are_invalid(parser, tmp_path):
+    """An empty file means on/fixed/diag to run_uefi.py; in the conf an empty value is a typo."""
+    for key in ("cpu", "m3", "usbio", "usb_hotplug", "lid", "sensors", "pmp", "display_notch",
+                "display_probe"):
+        assert _switches(parser, tmp_path, f"{key}=\n") is None, key
+
+
+def test_bool_switches(parser, tmp_path):
+    assert _switches(parser, tmp_path, "sensors=on\ndisplay_notch=yes\ndisplay_probe=1\n")[6:] \
+        == (1, 0, 1, 1)
+    assert _switches(parser, tmp_path, "sensors=maybe\n") is None
+
+
+def _positions(text, needles):
+    pos = []
+    for n in needles:
+        i = text.find(n)
+        assert i >= 0, n
+        pos.append(i)
+    return pos
+
+
+def test_runtime_applies_switches_in_run_uefi_order():
+    """hv_autonomous_runtime_j613.c calls the setters behind the proxy opcodes in the order
+    run_uefi.py sends them (docs/J613-STANDALONE.md, round 4)."""
+    py = (ROOT / "run_uefi.py").read_text()
+    c = (SRC / "hv_autonomous_runtime_j613.c").read_text()
+    # before hv.init(): the CPU clock mode, cpufreq_init(), the M3 tuning
+    py_pre = ["p.hv_cpufreq_mode(", "p.cpufreq_init()", "p.hv_m3_tune(", "\nhv.init()"]
+    assert _positions(py, py_pre) == sorted(_positions(py, py_pre))
+    # PLATFORM (the CPU clocks) runs before STAGE2 (map_stage2: the M3 tuning, hv_init)
+    platform = c[c.index("case HV_AUTONOMOUS_STAGE_PLATFORM"):c.index("case HV_AUTONOMOUS_STAGE_DECOMPRESS")]
+    pre = ["hv_cpufreq_set_mode(rt->config.cpu)", "= cpufreq_init()"]
+    assert _positions(platform, pre) == sorted(_positions(platform, pre))
+    stage2 = c[c.index("static bool map_stage2"):c.index("static bool map_vuart")]
+    pre = ["hv_initialised = true", "m3_tune_set(", "if (!hv_init())"]
+    assert _positions(stage2, pre) == sorted(_positions(stage2, pre))
+    enum = (SRC / "hv_autonomous.h").read_text()
+    assert enum.index("HV_AUTONOMOUS_STAGE_PLATFORM") < enum.index("HV_AUTONOMOUS_STAGE_STAGE2") \
+        < enum.index("HV_AUTONOMOUS_STAGE_READY")
+    # between load_raw() and hv.start(); configure_display_consumers runs inside hv.start()
+    py_order = ["p.hv_mtp_firmware(", "p.hv_usbio(_usbio.OP_MODE", "p.hv_usb_reset_mode(",
+                "p.hv_usb_hotplug_mode(", "p.hv_battery_mode(", "p.hv_lid_mode(",
+                "p.hv_sensors_mode(", "p.hv_pmp_mode(", "p.hv_kbd_backlight(",
+                "_wifi_call(0", "p.hv_usbio(_usbio.OP_BT_PROBE", "\nhv.start()"]
+    c_body = c[c.index("static bool apply_switches"):]
+    c_order = ["hv_dchid_set_mt_firmware(NULL", "hv_usbio_set_mode(", "hv_usb_ordered_reset =",
+               "hv_usb_hotplug_set_mode(", "hv_battery_set_mode(", "hv_lid_set_mode(",
+               "hv_sensors_set_mode(", "hv_pmp_set_mode(", "hv_kbdlight_setup(",
+               "hv_j613_wifi_start()", "hv_usbio_bt_probe()", "configure_display(rt)"]
+    p_pos = _positions(py, py_order)
+    assert p_pos == sorted(p_pos)
+    c_pos = _positions(c_body, c_order)
+    assert c_pos == sorted(c_pos)
+    # inside the display hook: stream, `j613 display` (report, probe, notch), then the mirror
+    hook = c[c.index("static void configure_display"):c.index("static bool apply_switches")]
+    d = ["hv_configure_fb_stream(", "HV_DISPLAY_OP_REPORT", "HV_DISPLAY_OP_REGS",
+         "HV_DISPLAY_OP_PLACEMENT", "hv_configure_fb_mirror("]
+    assert _positions(hook, d) == sorted(_positions(hook, d))
+    pyd = py[py.index("def configure_display_consumers"):]
+    pd = ["p.hv_fb_stream_config(", "_display.run(", "mirror(fb.base"]
+    assert _positions(pyd, pd) == sorted(_positions(pyd, pd))
+
+
+def test_proxy_fallback_resets_the_cpu_mode():
+    """`cpu=` is the one switch set before hv_init(): a fallback to the proxy undoes it, so
+    the assisted session starts with run_uefi.py's default (it sends `j613 cpu` only when on)."""
+    c = (SRC / "hv_autonomous_runtime_j613.c").read_text()
+    failed = c[c.index("static void runtime_failed"):c.index("enum hv_autonomous_result")]
+    reboot = failed.index("flush_and_reboot()")
+    reset = failed.index("hv_cpufreq_set_mode(HV_CPUFREQ_OFF)")
+    assert reboot < reset < failed.index("falling back to the proxy")
+    for setter in ("hv_lid_set_mode(", "hv_sensors_set_mode(", "hv_pmp_set_mode(",
+                   "hv_usb_hotplug_set_mode(", "hv_usbio_set_mode(", "m3_tune_set("):
+        # all of these run after the hv_initialised marker: a failure reboots
+        assert c.index(setter) > c.index("rt->setup.hv_initialised = true"), setter
+
+
+def test_notch_height_matches_display_py():
+    tool = _tool("display")
+    lay = __import__("json").loads((ROOT / "config/j613-guest-layout.json").read_text())
+    assert tool.notch_safe_height(lay["virtual_fb_width"], lay["virtual_fb_height"]) == 1600
