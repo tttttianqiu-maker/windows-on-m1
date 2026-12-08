@@ -108,6 +108,19 @@ case "${1:-help}" in
                "")   [ -e firmware/lid ] && echo "lid: $(cat firmware/lid)" || echo "lid: off" ;;
                *)    echo "j613 lid on|poll|off"; exit 1 ;;
            esac ;;
+    #: cpu fixed|auto|off  experimental CPU clocks: fixed = E 2268 / P 2172 MHz; auto = m1n1
+    #:                     governor (load + SMC die temperatures); off = iBoot's clocks
+    cpu)   mkdir -p firmware
+           case "${2:-}" in
+               fixed) echo fixed > firmware/cpu
+                      echo "CPU clocks FIXED for the next runs (E 2268 MHz, P 2172 MHz; experimental)" ;;
+               auto)  echo auto > firmware/cpu
+                      echo "CPU clocks AUTO for the next runs (governor: load + die temperatures; experimental)"
+                      echo "after a run: grep -a 'cpufreq:' hv.log | tail -30 (docs/J613-GLASS-R3-cpufreq.md)" ;;
+               off)   rm -f firmware/cpu; echo "CPU clocks off (iBoot's clocks)" ;;
+               "")    [ -e firmware/cpu ] && echo "cpu: $(cat firmware/cpu)" || echo "cpu: off" ;;
+               *)     echo "j613 cpu fixed|auto|off"; exit 1 ;;
+           esac ;;
     #: wifi probe|boot|off  built-in Wi-Fi test: probe = PCIe link, chip, OTP; boot = + firmware
     #: wifi add "<name>"  save a network (password asked twice, not shown); up to 8, the
     #:                    strongest one in range is joined (WPA3 or WPA2), reconnects itself
