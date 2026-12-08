@@ -8236,7 +8236,9 @@ Superseded by EXP-20261107-024 before a hardware run (build 15 was never booted)
 
 - Recorded 2026-12-08 22:00 UTC. Build 57 = `j613-glass-57.tar.gz`, built in Docker from
   claude/project-thread-nsan83 (root, m1n1, Mu commits and SHA-256 in its MANIFEST.json and
-  in the change ledger rows CHG-20261208-03). Driver package unchanged from build 56
+  in the change ledger rows CHG-20261208-03); SHA-256
+  d1a4a84ab15505ab8beffb9839d34048f716e2223c0ad8bc6d3f75d466f275a0, MANIFEST source_dirty false
+  (root 8c6a394, m1n1 bc5dd6a, Mu 3acd58c). Driver package unchanged from build 56
   (CI run 47863592930); the palm rules need a later package.
 - Variables vs build 56, always on: MCC carveout fallback + count fix, read-only T8122 and
   display reports, DCP 14.x fixes, rtkit_boot 10 s timeout, Mu SMBIOS (Apple M3, 8 cores)
