@@ -1,3 +1,77 @@
+# J613: build 58, round 4 (EXP-20261209-067)
+
+Build 57 (never run) plus round 4: bug fixes from a review of the round-3 merges, nine
+Wi-Fi checks, standalone parity with a helper script, `j613 triage`, and a read-only GPU
+report (docs/J613-R4.md). Every new switch is off, so run 1 is build 57 with fixes.
+Use this instead of the build 57 section below.
+
+## A. Get the build
+
+Save `j613-r4-58.tar.gz` (from Claude) into `~/Downloads` on the Hackintosh.
+
+## B. Run 1: everything off
+
+```
+j613 pull
+j613 usb normal
+j613 clock on
+j613 mtp on
+j613 go 58
+```
+
+At the desktop:
+   - Settings > System > About: should say Apple M3, 8 cores
+   - Settings > System > Activation: note if it asks to reactivate
+   - type, scroll, click as usual
+Then:
+```
+j613 collect
+j613 triage
+```
+`triage` prints what failed and the next commands (exit 0 = nothing wrong). Keep the
+collect file. Shut Windows down from Start.
+
+## C. One switch per run (optional, any order; `j613 collect` + `j613 triage` after each)
+
+```
+j613 gpu probe on   # read-only GPU firmware report ('gpu:' lines)  (undo: j613 gpu probe off)
+j613 again
+j613 gpu log
+```
+```
+j613 pmp probe      # read-only PMP checks + memory benchmark      (undo: j613 pmp off)
+j613 again
+```
+```
+j613 sensors on     # SMC temperatures, read-only                   (undo: j613 sensors off)
+j613 again
+```
+```
+j613 cpu auto       # CPU clocks follow load, capped by temperature (undo: j613 cpu off)
+j613 again
+```
+Only after `pmp probe` said "checks passed": `j613 pmp on` (one-way until the Air reboots).
+Wi-Fi as before (`j613 wifi boot`, docs/J613-WIFI.md); the round-4 fixes need no new switch.
+
+## D. Optional, only after a clean run 1: boot without the Hackintosh
+
+The boot change on the Air (never run on hardware). In macOS on the Air, in the repo,
+with `j613-r4-58.tar.gz` in `~/Downloads`:
+
+```
+git pull
+sudo scripts/j613-standalone.sh install ~/Downloads/j613-r4-58.tar.gz
+sudo scripts/j613-standalone.sh on
+```
+
+The script finds the "EFI - WINDO" partition itself and stops if anything looks wrong.
+Shut down, unplug the Hackintosh cable, start "Windows 11" from the boot picker.
+Back in macOS afterwards: `sudo scripts/j613-standalone.sh log` (ends with "entering guest").
+
+Way back at any time: `sudo scripts/j613-standalone.sh off` (back to "Running proxy...")
+or `sudo scripts/j613-standalone.sh restore` (the old boot.bin too).
+More switches later, one at a time: `sudo scripts/j613-standalone.sh on cpu=auto`.
+
 # J613: build 57, Glass round 3 (EXP-20261208-066)
 
 Everything from build 56 plus the Glass round-3 work (docs/J613-GLASS-R3.md). All new

@@ -8251,3 +8251,23 @@ Superseded by EXP-20261107-024 before a hardware run (build 15 was never booted)
   armed without fail-safe.
 - Failure modes: Windows asks to reactivate (SMBIOS identity); a crash after `__OS_LOG`
   report says "inside m1n1" = SError lead; a switch run crashes = turn that switch off.
+
+### EXP-20261209-067 — build 58: round 4 (all switches off), then one switch per run (planned)
+
+- Recorded 2026-12-08 22:40 UTC. Build 58 = `j613-r4-58.tar.gz`, built in Docker from
+  claude/project-thread-nsan83; SHA-256
+  15e4ea0fb62ca59a0336d7a866a03da5bd255d28237780a2a8b5be13154d6526, MANIFEST source_dirty
+  false (root ca33ad8, m1n1 6973edc, Mu 3acd58c). Driver package unchanged from build 56
+  (CI run 47863592930). Supersedes EXP-20261208-066 (build 57 never ran).
+- Variables vs build 57, always on: MCC TZ window decode fix, guarded AMCC report reads,
+  RTKit boot timeout keeps DMA buffers (MTP/SMC/DCP/NVMe), Wi-Fi ring/AKM/console/virtio
+  fixes (only reached with `j613 wifi`). Opt-in: `j613 gpu probe on` (read-only), the
+  build 57 switches, standalone via scripts/j613-standalone.sh (docs/J613-R4.md).
+- Run: docs/J613-TONIGHT.md, build 58 sections B (all off), C (one switch per run),
+  D (standalone, optional). After each run `j613 collect` then `j613 triage`.
+- Expected run 1: as build 57 run 1, plus a non-zero `mem_size_act:`, `MCC: TZ windows
+  cover iBoot's ADT TZ carveouts` and `MMU: Unmapping TZn region` lines, no `outside DRAM`,
+  `read faulted` or `buffers kept`. GPU run: a `gpu: probe flags` line, no `FAULTED`.
+- Failure modes: `TZn region ... is outside DRAM` (decode still wrong); `buffers kept`
+  (a coprocessor did not boot within 10 s); `mem_size_act: 0x0` (startup.c:154 fallback);
+  Windows asks to reactivate (SMBIOS); a switch run crashes = turn that switch off.
