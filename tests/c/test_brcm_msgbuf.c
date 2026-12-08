@@ -121,7 +121,16 @@ static u8 tcm[TCM_SIZE];
 u32 tcm_read32(u32 off) { CHECK(off + 4 <= TCM_SIZE); return g32(tcm, off); }
 void tcm_write32(u32 off, u32 v) { CHECK(off + 4 <= TCM_SIZE); p32(tcm, off, v); }
 u16 tcm_read16(u32 off) { CHECK(off + 2 <= TCM_SIZE); return g16(tcm, off); }
-void tcm_write16(u32 off, u16 v) { CHECK(off + 2 <= TCM_SIZE); p16(tcm, off, v); }
+static bool del_pending[4]; /* flowring id whose delete has not been answered yet */
+static int busy_ring_idx_writes; /* host writes to the indices of such a ring */
+void tcm_write16(u32 off, u16 v)
+{
+    CHECK(off + 2 <= TCM_SIZE);
+    for (u32 id = 2; id < 4; id++)
+        if (del_pending[id] && (off == H2D_W + 4 * id || off == H2D_R + 4 * id))
+            busy_ring_idx_writes++;
+    p16(tcm, off, v);
+}
 void brcm_console_poll(void) {}
 
 static int doorbells, hostready, doorbells_before_hostready;
@@ -155,7 +164,7 @@ struct dring {
     u64 iova;
     u16 depth, item, idx; /* idx: device read (H2D) or write (D2H) position */
 };
-static struct dring h2d[3]; /* control submit, rx post, TX flowring (id 2) */
+static struct dring h2d[4]; /* control submit, rx post, TX flowrings (ids 2 and 3) */
 static struct dring d2h[3]; /* control complete, TX complete, RX complete */
 
 struct dbuf {
@@ -218,7 +227,8 @@ static u32 escan_ver_got, escan_nssid;
 static char escan_ssids[10][33];
 
 /* the simulated access points */
-enum { AP_PSK, AP_SAE, AP_TRANS, AP_OPEN, AP_WEP, AP_TKIP, AP_ENT, AP_PSK_MFPR };
+enum { AP_PSK, AP_SAE, AP_TRANS, AP_OPEN, AP_WEP, AP_TKIP, AP_ENT, AP_PSK_MFPR,
+       AP_FT_PSK /* 802.11r only: FT-PSK, no PSK */, AP_PSK_FT /* PSK and FT-PSK */ };
 struct fake_ap {
     const char *ssid;
     u8 bssid[6];
@@ -253,14 +263,23 @@ static int njlog;
 
 /* flowring races: TX statuses and delete completions the firmware has not sent yet */
 static bool hold_txstatus, hold_delete;
+/* late_flush: a deleted ring's frames get their TX status after the delete completion (the
+   firmware flushes them; Linux msgbuf.c brcmf_msgbuf_process_txstatus) instead of never */
+static bool late_flush;
 struct held_tx {
     u32 id;
-    u16 gen;
+    u16 ring;
+    bool flushed; /* its ring was deleted: the chip no longer reads the buffer, only its TX
+                     status is still to come */
+    u64 addr;     /* the frame's data buffer, the chip's until its TX status (or the flush) */
 };
 static struct held_tx held[512];
 static int n_held, held_deletes;
+static u16 held_del_ids[16];
 static u16 ring_gen;
 static u64 flow_addr[16];
+static u16 flow_ids[16];
+static int reused_in_flight; /* TX posts whose data buffer the chip still holds */
 
 struct pend_event {
     u32 type, status, reason;
@@ -415,6 +434,10 @@ static s16 fw_ioctl(u32 cmd, const u8 *in, u32 in_len, u32 out_len, u8 *resp, u3
             sae_pw_len = g16(data, 0);
             memcpy(sae_pw, data + 2, 256);
             key_src = 2;
+            /* a firmware may hand a SET's buffer back in the response (unverified for the
+               BCM4388; brcmfmac copies whatever comes back): the driver must not keep it */
+            memcpy(resp, in, min(in_len, out_len));
+            *resp_len = min(in_len, out_len);
         } else if (!strcmp(c->name, "escan"))
             return fw_escan(data, dlen);
         else if (!strcmp(c->name, "join")) {
@@ -438,6 +461,8 @@ static s16 fw_ioctl(u32 cmd, const u8 *in, u32 in_len, u32 out_len, u8 *resp, u3
             pmk_len = g16(in, 0);
             pmk_flags = g16(in, 2);
             memcpy(pmk_key, in + 4, 256);
+            memcpy(resp, in, min(in_len, out_len)); /* echoed, as for sae_password */
+            *resp_len = min(in_len, out_len);
             return 0;
         case 98: /* GET_REVINFO */
             memset(resp, 0, out_len);
@@ -483,6 +508,8 @@ static u32 rsn_ie(u8 *b, int sec)
         case AP_SAE: akm[nakm++] = 8; rcaps = 0xc0; break;        /* MFPC + MFPR */
         case AP_TRANS: akm[nakm++] = 2; akm[nakm++] = 8; rcaps = 0x80; break; /* MFPC */
         case AP_ENT: akm[nakm++] = 1; break;
+        case AP_FT_PSK: akm[nakm++] = 4; break;
+        case AP_PSK_FT: akm[nakm++] = 2; akm[nakm++] = 4; break;
         default: return 0;
     }
     u8 cipher = sec == AP_TKIP ? 2 : 4;
@@ -674,7 +701,8 @@ static void fw_join(const u8 *data, u32 dlen)
             continue;
         /* the join scan only takes a BSS whose security matches the request */
         bool ap_sae = x->sec == AP_SAE || x->sec == AP_TRANS;
-        bool ap_psk = x->sec == AP_PSK || x->sec == AP_TRANS || x->sec == AP_TKIP;
+        bool ap_psk = x->sec == AP_PSK || x->sec == AP_TRANS || x->sec == AP_TKIP ||
+                      x->sec == AP_PSK_FT; /* an FT-only AP refuses the plain PSK AKM */
         if (sae ? !ap_sae : !ap_psk)
             continue;
         if (!ap || x->rssi > ap->rssi)
@@ -719,53 +747,75 @@ static void fw_join(const u8 *data, u32 dlen)
 
 /* ---------- TX status / flowring delete completion (held for the race tests) ---------- */
 
-static void tx_status(u32 id)
+static void tx_status(u32 id, u16 ring)
 {
     u8 st[24] = {0};
     st[0] = 0x10;
     p32(st, 4, id);
-    p16(st, 10, 2);
+    p16(st, 10, ring);
     d2h_put(1, st, 16);
 }
 
-static void flowring_delete_cmplt(void)
+static void flowring_delete_cmplt(u16 id)
 {
     u8 c[24] = {0};
     c[0] = 0x06;
-    p16(c, 10, 2);
+    p16(c, 10, id);
     d2h_put(0, c, 24);
+    del_pending[id & 3] = false;
 }
 
 static void release_held_deletes(void)
 {
-    for (; held_deletes > 0; held_deletes--)
-        flowring_delete_cmplt();
+    for (int i = 0; i < held_deletes; i++)
+        flowring_delete_cmplt(held_del_ids[i]);
+    held_deletes = 0;
 }
 
 static void release_held_tx(void)
 {
     for (int i = 0; i < n_held; i++)
-        tx_status(held[i].id);
+        tx_status(held[i].id, held[i].ring);
     n_held = 0;
+}
+
+/* the late TX statuses of a deleted (flushed) ring's frames */
+static int release_flushed_tx(void)
+{
+    int k = 0, n = 0;
+    for (int i = 0; i < n_held; i++) {
+        if (held[i].flushed) {
+            tx_status(held[i].id, held[i].ring);
+            n++;
+        } else {
+            held[k++] = held[i];
+        }
+    }
+    n_held = k;
+    return n;
 }
 
 static void dongle_msg(int ring, const u8 *m)
 {
     u8 type = m[0];
-    if (ring == 2) { /* TX flowring: msgbuf_tx_msghdr */
+    if (ring >= 2) { /* TX flowring (id 2 or 3): msgbuf_tx_msghdr */
         CHECK(type == 0x0f && m[23] == 1 && (m[22] & 7) == 1);
         u32 dlen = g16(m, 42);
+        u64 addr = g64(m, 32);
+        for (int i = 0; i < n_held; i++)
+            if (!held[i].flushed && held[i].addr == addr)
+                reused_in_flight++;
         static u8 frame[2048];
         memcpy(frame, m + 8, 14);
-        memcpy(frame + 14, host(g64(m, 32), dlen), dlen);
+        memcpy(frame + 14, host(addr, dlen), dlen);
         extern void dongle_tx(const u8 *f, u32 len);
         dongle_tx(frame, 14 + dlen);
         if (hold_txstatus) {
             if (n_held < 512)
-                held[n_held++] = (struct held_tx){g32(m, 4), ring_gen};
+                held[n_held++] = (struct held_tx){g32(m, 4), (u16)ring, false, addr};
             return;
         }
-        tx_status(g32(m, 4));
+        tx_status(g32(m, 4), ring);
         return;
     }
     switch (type) {
@@ -812,35 +862,56 @@ static void dongle_msg(int ring, const u8 *m)
             break;
         }
         case 0x03: { /* FLOW_RING_CREATE */
-            CHECK(ring == 0 && g16(m, 22) == 2 && m[20] == 0);
-            CHECK(tcm_read16(H2D_W + 8) == 0 && tcm_read16(H2D_R + 8) == 0);
-            h2d[2] = (struct dring){g64(m, 32), g16(m, 28), g16(m, 30), 0};
-            CHECK(h2d[2].depth >= 64 && h2d[2].item == 48);
-            if (flow_creates < 16)
-                flow_addr[flow_creates] = h2d[2].iova;
-            flow_creates++;
-            ring_gen++;
+            u16 id = g16(m, 22);
+            CHECK(ring == 0 && (id == 2 || id == 3) && m[20] == 0);
+            id &= 3;
             u8 c[24] = {0};
             c[0] = 0x04;
-            p16(c, 10, 2);
+            p16(c, 10, id);
+            if (del_pending[id]) {
+                /* that ring id is still the firmware's (its delete is not answered):
+                   refused, like any id in use (status unverified on the BCM4388) */
+                p16(c, 8, 4);
+                d2h_put(0, c, 24);
+                break;
+            }
+            CHECK(tcm_read16(H2D_W + 4 * id) == 0 && tcm_read16(H2D_R + 4 * id) == 0);
+            h2d[id] = (struct dring){g64(m, 32), g16(m, 28), g16(m, 30), 0};
+            CHECK(h2d[id].depth >= 64 && h2d[id].item == 48);
+            if (flow_creates < 16) {
+                flow_addr[flow_creates] = h2d[id].iova;
+                flow_ids[flow_creates] = id;
+            }
+            flow_creates++;
+            ring_gen++;
             d2h_put(0, c, 24);
             break;
         }
         case 0x05: { /* FLOW_RING_DELETE */
-            CHECK(ring == 0 && g16(m, 8) == 2 && h2d[2].depth);
-            memset(&h2d[2], 0, sizeof(h2d[2]));
+            u16 id = g16(m, 8);
+            CHECK(ring == 0 && (id == 2 || id == 3) && h2d[id & 3].depth);
+            id &= 3;
+            memset(&h2d[id], 0, sizeof(h2d[id]));
             flow_deletes++;
-            /* frames still in the deleted ring never get a TX status */
+            del_pending[id] = true;
+            /* frames still in the deleted ring: no TX status at all, or (late_flush) one
+               after the delete completion */
             int k = 0;
-            for (int i = 0; i < n_held; i++)
-                if (held[i].gen != ring_gen)
-                    held[k++] = held[i];
+            for (int i = 0; i < n_held; i++) {
+                if (held[i].ring == id && !held[i].flushed) {
+                    if (!late_flush)
+                        continue;
+                    held[i].flushed = true;
+                }
+                held[k++] = held[i];
+            }
             n_held = k;
             if (hold_delete) {
-                held_deletes++;
+                if (held_deletes < 16)
+                    held_del_ids[held_deletes++] = id;
                 break;
             }
-            flowring_delete_cmplt();
+            flowring_delete_cmplt(id);
             break;
         }
         case 0x23: /* H2D_MAILBOX_DATA */
@@ -910,7 +981,7 @@ static void dongle_service(void)
         return;
     in_service = 1;
     load_rings();
-    for (int ring = 0; ring < 3; ring++) {
+    for (int ring = 0; ring < 4; ring++) {
         struct dring *r = &h2d[ring];
         if (!r->depth)
             continue;
@@ -1128,6 +1199,17 @@ static void link_drop_event(u32 reason)
 
 int main(void)
 {
+    /* ---- firmware console bounds (brcm.c console_init): header and buffer in BAR2 ---- */
+    CHECK(brcm_console_fits(TCM_SIZE, 0x100, 0x200, 0x400));
+    CHECK(brcm_console_fits(TCM_SIZE, TCM_SIZE - 20, TCM_SIZE - 0x10, 0x10));
+    CHECK(!brcm_console_fits(TCM_SIZE, 0, 0x200, 0x400));               /* no console */
+    CHECK(!brcm_console_fits(TCM_SIZE, TCM_SIZE - 8, 0x200, 0x400));    /* header past the end */
+    CHECK(!brcm_console_fits(TCM_SIZE, 0x100, TCM_SIZE - 0x10, 0x20));  /* buffer past the end */
+    CHECK(!brcm_console_fits(TCM_SIZE, 0x100, 0xffffff00u, 0x200));     /* wraps a u32 */
+    CHECK(!brcm_console_fits(TCM_SIZE, 0x100, 0x200, 0));
+    CHECK(!brcm_console_fits(0x400000, 0x100, 0x200, 0x100001));        /* over 1 MiB */
+    CHECK(!brcm_console_fits(TCM_SIZE, 0xfffffff0u, 0x200, 0x400));
+
     /* firmware's shared area and ring info (brcmf_pcie_dhi_ringinfo) */
     p32(tcm, RINGINFO + 0, RINGMEM);
     p32(tcm, RINGINFO + 4, H2D_W);
@@ -1451,6 +1533,12 @@ int main(void)
         CHECK(sae_pw_len == strlen(pw_loft));
         CHECK(log_has_since(m, "wlan: SAE password through WSEC_PMK refused (-23); sae_password "
                                "iovar: OK\n"));
+        { /* the firmware echoed the password in its responses: no copy stays behind */
+            u32 rl = 0;
+            const u8 *rc = brcm_test_ioctl_resp(&rl);
+            CHECK(!bytes_in(map_va, map_len, pw_loft, strlen(pw_loft)));
+            CHECK(!bytes_in(rc, rl, pw_loft, strlen(pw_loft)));
+        }
         refuse_wsec_passphrase = false;
         memset(sae_pw, 0, sizeof(sae_pw));
 
@@ -1482,6 +1570,28 @@ int main(void)
         brcm_conn_set_networks(two, 0);
         drop_link();
         CHECK(brcm_dongle_init(&fw2) == 0 && brcm_caps()->sae);
+
+        /* ---- 802.11r: a network with FT-PSK as its only AKM cannot be joined with the plain
+           PSK RSN element and wpa_auth sent here (the AP refuses the AKM): skipped, no join
+           tried; a network with FT-PSK next to PSK is joined with plain WPA2-PSK ---- */
+        naps = 0;
+        set_ap(0, "FastOnly", 12, CH44, -45, AP_FT_PSK, pw_office, pmk_office);
+        set_ap(1, "FastMixed", 13, CH36, -60, AP_PSK_FT, pw_home, pmk_home);
+        struct brcm_net ftn[2] = {mknet("FastOnly", pmk_office, pw_office),
+                                  mknet("FastMixed", pmk_home, pw_home)};
+        brcm_conn_set_networks(ftn, 2);
+        drop_link();
+        m = log_mark();
+        j0 = njlog;
+        CHECK(brcm_conn_connect(60000) == 0);
+        CHECK(log_has_since(m, "wlan: scan: \"FastOnly\" skipped: 802.11r (FT) only (not "
+                               "supported)\n"));
+        CHECK(log_has_since(m, "wlan: scan: \"FastMixed\" -60 dBm on channel 36 (5 GHz), "
+                               "WPA2-PSK, 1 access point(s)\n"));
+        CHECK(njlog == j0 + 1 && !strcmp(jlog[j0].ssid, "FastMixed") &&
+              jlog[j0].wpa_auth == 0x80 && jlog[j0].result == 0);
+        brcm_conn_set_networks(ftn, 0);
+        drop_link();
 
         /* ---- escan v1 fallback; networks the scan does not see: joins by name ---- */
         escan_max_ver = 1;
@@ -1642,17 +1752,21 @@ int main(void)
         CHECK(run_until(m, "wlan: reconnected (2 so far)\n", 4000));
         CHECK(held_deletes == 1 && n_held == 0); /* the old ring and its frames are gone */
         CHECK(brcm_tx(txf, 100) == BRCM_TX_BUSY);
-        CHECK(log_has_since(m, "wlan: TX flowring delete not answered in 1 s; recreating\n"));
+        CHECK(log_has_since(m, "wlan: TX flowring delete not answered in 1 s; recreating as ring "));
         brcm_poll();
         CHECK(flow_creates == creates0 + 1 && flow_creates >= 2 && flow_creates <= 16 &&
               flow_addr[flow_creates - 1] != flow_addr[flow_creates - 2]); /* other ring memory */
+        /* and another ring id: the firmware still owns the one being deleted (Linux never
+           reuses a flowring id before its delete completion); its indices stay untouched */
+        CHECK(flow_ids[flow_creates - 1] != flow_ids[flow_creates - 2]);
+        CHECK(busy_ring_idx_writes == 0 && !log_has_since(m, "refused"));
         okc = 0;
         for (int n = 0; n < 30; n++)
             okc += brcm_tx(txf, 100) == 0;
         CHECK(okc == 30 && n_held == 30);
         release_held_deletes(); /* the answer for the old ring arrives now */
         brcm_poll();
-        CHECK(log_has_since(m, "wlan: late TX flowring 2 delete completion (generation "));
+        CHECK(log_has_since(m, "wlan: late TX flowring "));
         CHECK(log_has_since(m, "40 old buffers freed, current ring kept\n"));
         /* the new ring stays open and its 30 frames stay in flight: 98 more fit, no new ring */
         int sent2 = 0, busy2 = 0;
@@ -1693,6 +1807,37 @@ int main(void)
         CHECK(log_has_since(m, "wlan: signal: RSSI -80 dBm (weak), rate 433.0 Mbit/s, channel 36 "
                                "(5 GHz), 3 reconnect(s)\n"));
 
+        /* ---- the firmware completes a deleted ring's frames after the delete completion
+           (it flushes them; Linux msgbuf.c): those late TX statuses must not free the
+           buffers the next ring has reused and the chip still reads ---- */
+        brcm_poll();
+        hold_txstatus = true;
+        late_flush = true;
+        okc = 0;
+        for (int n = 0; n < 40; n++)
+            okc += brcm_tx(txf, 100) == 0;
+        CHECK(okc == 40 && n_held == 40);
+        m = log_mark();
+        int creates1 = flow_creates;
+        link_drop_event(4);
+        CHECK(run_until(m, "wlan: reconnected (", 4000));
+        CHECK(log_has_since(m, " deleted (status 0)\n"));
+        CHECK(n_held == 40); /* the old ring's frames: flushed, statuses still to come */
+        CHECK(tx_ready() == 0 && flow_creates == creates1 + 1);
+        int sent3 = 1;
+        for (int n = 0; n < 200 && brcm_tx(txf, 100) == 0; n++)
+            sent3++;
+        CHECK(sent3 == 128); /* every TX buffer, the old ring's included, on the new ring */
+        CHECK(release_flushed_tx() == 40);
+        brcm_poll();
+        CHECK(brcm_tx(txf, 100) == BRCM_TX_BUSY); /* all 128 still the chip's */
+        CHECK(reused_in_flight == 0);
+        hold_txstatus = false;
+        late_flush = false;
+        release_held_tx();
+        brcm_poll();
+        CHECK(tx_ready() == 0 && reused_in_flight == 0);
+
         /* ---- standalone boot (wifi=on): the join starts without waiting and runs from
            brcm_conn_poll (wlan_poll while Windows boots) ---- */
         aps[0].rssi = -60;
@@ -1725,10 +1870,17 @@ int main(void)
             CHECK(!bytes_in((const u8 *)logbuf, log_len, keys[n], 32));
             CHECK(!bytes_in(map_va, map_len, keys[n], 32));
         }
+        /* nor in the driver's copy of the last ioctl response (the firmware echoed them) */
+        u32 rl = 0;
+        const u8 *resp_copy = brcm_test_ioctl_resp(&rl);
+        for (u32 n = 0; n < ARRAY_SIZE(secrets); n++)
+            CHECK(!bytes_in(resp_copy, rl, secrets[n], strlen(secrets[n])));
+        for (u32 n = 0; n < ARRAY_SIZE(keys); n++)
+            CHECK(!bytes_in(resp_copy, rl, keys[n], 32));
         printf("conn tests done\n");
     }
 
-    CHECK(unaligned_syncs == 0);
+    CHECK(unaligned_syncs == 0 && reused_in_flight == 0 && busy_ring_idx_writes == 0);
     if (failures) {
         printf("%d failures\n", failures);
         return 1;

@@ -19,7 +19,8 @@ def test_vnet_device_model(tmp_path):
     subprocess.run(
         ["cc", "-std=c11", "-Wall", "-Wextra", "-Werror", "-DVNET_HOST_TEST",
          "-I", str(ROOT / "tests/c"), "-I", str(SRC),
-         str(ROOT / "tests/c/test_vnet.c"), str(SRC / "hv_vnet.c"), str(SRC / "hv_guest_ram.c"), "-o", str(exe)],
+         str(ROOT / "tests/c/test_vnet.c"), str(SRC / "hv_vnet.c"), str(SRC / "hv_guest_ram.c"), str(SRC / "hv_pci_state.c"),
+         "-o", str(exe)],
         check=True)
     out = subprocess.run([str(exe)], check=True, capture_output=True, text=True, timeout=60)
     assert "all tests passed" in out.stdout
@@ -35,7 +36,8 @@ def test_vnet_device_model_under_sanitizers(tmp_path):
         ["cc", "-std=c11", "-g", "-DVNET_HOST_TEST", "-fsanitize=address,undefined",
          "-fno-sanitize-recover=all",
          "-I", str(ROOT / "tests/c"), "-I", str(SRC),
-         str(ROOT / "tests/c/test_vnet.c"), str(SRC / "hv_vnet.c"), str(SRC / "hv_guest_ram.c"), "-o", str(exe)],
+         str(ROOT / "tests/c/test_vnet.c"), str(SRC / "hv_vnet.c"), str(SRC / "hv_guest_ram.c"), str(SRC / "hv_pci_state.c"),
+         "-o", str(exe)],
         capture_output=True, text=True)
     if build.returncode:
         pytest.skip("compiler has no ASan/UBSan: " + build.stderr[-200:])
@@ -55,3 +57,16 @@ def test_vnet_interrupt_routing_matches_the_dsdt():
     entries = re.findall(r"Package\(\) \{ (0x[0-9A-Fa-f]+), (\d+), Zero, (\d+) \}", prt)
     assert ("0x0001FFFF", "0", str(vintid)) in entries
     assert ("0x0000FFFF", "0", "64") in entries
+
+
+def test_vnet_bar_window_matches_mu_and_nvme():
+    """hv_vnet.c refuses a BAR outside the PCI window or over the NVMe BAR
+    (hv_pci_bar_placement_ok); its two sizes must match Mu's window and hv_pci.c."""
+    hdr = (SRC / "hv_pci_state.h").read_text()
+    window = int(re.search(r"#define HV_PCI_BAR_WINDOW_SIZE\s+(0x[0-9a-fA-F]+)", hdr).group(1), 16)
+    nvme = int(re.search(r"#define HV_PCI_NVME_BAR0_SIZE\s+(0x[0-9a-fA-F]+)", hdr).group(1), 16)
+    bar0 = int(re.search(r"#define BAR0_SIZE\s+(0x[0-9a-fA-F]+)", (SRC / "hv_pci.c").read_text()).group(1), 16)
+    assert nvme == bar0
+    dsc = (ROOT / "mu/Silicon/Apple/T8122FamilyPkg/T8122FamilyPkg.dsc.inc").read_text()
+    sizes = {int(v, 16) for v in re.findall(r"PcdPciMmio64Size\|(0x[0-9a-fA-F]+)", dsc)}
+    assert sizes == {window}

@@ -14,6 +14,7 @@
 
 #include "hv_vnet.h"
 #include "hv_guest_ram.h"
+#include "hv_pci_state.h"
 
 static int failures;
 #define CHECK(c)                                                                                   \
@@ -136,7 +137,27 @@ struct guest_q {
     u32 notify;
 };
 static struct guest_q gq[2];
-static u32 cap_common, cap_isr, cap_dev, cap_notify, notify_mult;
+static u32 cap_common, cap_isr, cap_dev, cap_notify, notify_mult, cap_pcicfg;
+
+/* virtio 1.2 4.1.4.9: a BAR access through the VIRTIO_PCI_CAP_PCI_CFG window in config
+   space (bar, offset, length, then pci_cfg_data) */
+static void pcicfg_setup(u32 off, u32 len)
+{
+    hv_vnet_cfg_write(cap_pcicfg + 4, 0, 1, 0); /* cap.bar = 0 */
+    cfgw(cap_pcicfg + 8, off);
+    cfgw(cap_pcicfg + 12, len);
+}
+static u32 pcicfg_read(u32 off, u32 len)
+{
+    pcicfg_setup(off, len);
+    u32 v = cfg32(cap_pcicfg + 16);
+    return len >= 4 ? v : v & ((1u << (8 * len)) - 1);
+}
+static void pcicfg_write(u32 off, u32 len, u32 v)
+{
+    pcicfg_setup(off, len);
+    hv_vnet_cfg_write(cap_pcicfg + 16, 0, len, v);
+}
 
 static void put16(u8 *p, u16 v) { memcpy(p, &v, 2); }
 static u16 get16(const u8 *p) { u16 v; memcpy(&v, p, 2); return v; }
@@ -261,6 +282,7 @@ static void post_rx(u16 slot)
 
 int main(void)
 {
+    hv_pci_state_reset(0x690000000ULL, 0x400000000ULL, 64); /* hv_pci_init: the BAR window */
     ram = aligned_alloc(0x1000, ARENA);
     memset(ram, 0, ARENA);
     rxbufs = (void *)(ram + ARENA / 2);
@@ -300,9 +322,12 @@ int main(void)
             cap_notify = off;
             notify_mult = cfg32(p + 16);
             CHECK(cfg8(p + 2) == 20 && len >= notify_mult + 2);
+        } else if (type == 5) { /* VIRTIO_PCI_CAP_PCI_CFG: the device MUST present one */
+            cap_pcicfg = p;
+            CHECK(cfg8(p + 2) == 20);
         }
     }
-    CHECK(ncaps == 4 && cap_isr && cap_dev && cap_notify && notify_mult);
+    CHECK(ncaps == 5 && cap_isr && cap_dev && cap_notify && notify_mult && cap_pcicfg);
 
     /* ---- BAR sizing, then programming (UEFI/pci.sys) ---- */
     cfgw(0x10, 0xffffffff);
@@ -325,6 +350,33 @@ int main(void)
         devmac[i] = mmio_r(cap_dev + i, 0);
     CHECK(!memcmp(devmac, mac, 6));
     CHECK(mmio_r(cap_dev + 6, 1) == 0); /* link down */
+
+    /* ---- the PCI_CFG window reaches the same registers as the BAR (4.1.4.9) ---- */
+    CHECK(pcicfg_read(cap_dev + 0, 1) == mac[0] && pcicfg_read(cap_dev + 4, 2) == (u32)(mac[4] | mac[5] << 8));
+    CHECK(pcicfg_read(cap_common + NUMQ, 2) == 2);
+    pcicfg_write(cap_common + DFSEL, 4, 1);
+    CHECK(mmio_r(cap_common + DFSEL, 2) == 1 && pcicfg_read(cap_common + DF, 4) == 0x80000001u);
+    pcicfg_write(cap_common + DFSEL, 4, 0);
+    CHECK(pcicfg_read(cap_common + DF, 4) == ((1u << 16) | (1u << 5)));
+    CHECK(pcicfg_read(cap_common + QSIZE, 2) == 256);
+    /* bar, offset and length read back; a length other than 1/2/4 or an offset not a
+       multiple of it does nothing */
+    pcicfg_setup(cap_common + QSEL, 2);
+    CHECK(cfg8(cap_pcicfg + 4) == 0 && cfg32(cap_pcicfg + 8) == cap_common + QSEL &&
+          cfg32(cap_pcicfg + 12) == 2);
+    pcicfg_write(cap_common + QSEL, 3, 1);
+    pcicfg_write(cap_common + QSEL + 1, 2, 1);
+    CHECK(mmio_r(cap_common + QSEL, 1) == 0 && pcicfg_read(cap_common + QSEL + 1, 2) == 0);
+    hv_vnet_cfg_write(cap_pcicfg + 4, 0, 1, 1); /* cap.bar 1: no such BAR */
+    cfgw(cap_pcicfg + 8, cap_common + NUMQ);
+    cfgw(cap_pcicfg + 12, 2);
+    CHECK(cfg32(cap_pcicfg + 16) == 0);
+    /* it works with memory decode off too (that is what the window is for) */
+    hv_vnet_cfg_write(0x04, 0, 2, 0x4);
+    CHECK(!hook && pcicfg_read(cap_common + NUMQ, 2) == 2);
+    hv_vnet_cfg_write(0x04, 0, 2, 0x6);
+    CHECK(hook && hook_base == bar);
+    unmaps = 0;
 
     /* ---- negotiation refuses a feature we never offered ---- */
     mmio_w(cap_common + STAT, 0, 0);
@@ -689,6 +741,38 @@ int main(void)
     /* memory decode off: trap removed */
     hv_vnet_cfg_write(0x04, 0, 2, 0x0);
     CHECK(unmaps == 2 && !hook);
+
+    /* ---- BAR placement: only inside the host bridge window (DSDT PCI0 _CRS, 512 MiB at
+       0x400000000) and never over the NVMe function's BAR0 (16 MiB): a stage-2 hook there
+       would replace guest RAM / the NVMe trap, and its unmap would leave a hole ---- */
+    hv_pci_state_record_config(0x6, 0x400000000ULL, true); /* NVMe BAR0 armed */
+    const u64 bad[] = {0x400000000ULL, 0x400ffc000ULL, 0x3fffc000ULL, 0x690000000ULL,
+                       0x5300000000ULL, 0x420000000ULL, 0x41fffc000ULL + 0x4000};
+    for (u32 i = 0; i < ARRAY_SIZE(bad); i++) {
+        cfgw(0x10, (u32)bad[i]);
+        cfgw(0x14, bad[i] >> 32);
+        hv_vnet_cfg_write(0x04, 0, 2, 0x6);
+        CHECK(!hook);
+        hv_vnet_cfg_write(0x04, 0, 2, 0x0);
+    }
+    bar = 0x41fffc000ULL; /* the last page of the window */
+    cfgw(0x10, (u32)bar);
+    cfgw(0x14, bar >> 32);
+    hv_vnet_cfg_write(0x04, 0, 2, 0x6);
+    CHECK(hook && hook_base == bar && mmio_r(cap_common + NUMQ, 1) == 2);
+    /* the NVMe BAR moved over it (its hook replaced ours): our unmap must not punch a hole
+       into the NVMe BAR */
+    int u0 = unmaps;
+    hv_pci_state_record_config(0x6, 0x41f000000ULL, true);
+    hv_vnet_cfg_write(0x04, 0, 2, 0x0);
+    CHECK(unmaps == u0);
+    hv_pci_state_record_config(0x6, 0x400000000ULL, true);
+    hook = NULL;
+    bar = 0x401000000ULL;
+    cfgw(0x10, (u32)bar);
+    cfgw(0x14, bar >> 32);
+    hv_vnet_cfg_write(0x04, 0, 2, 0x6);
+    CHECK(hook && hook_base == bar && unmaps == u0);
 
     if (failures) {
         printf("%d failures\n", failures);
