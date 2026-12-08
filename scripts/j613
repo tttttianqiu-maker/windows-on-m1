@@ -65,6 +65,24 @@ case "${1:-help}" in
                off) rm -f firmware/screen-on; echo "Air screen OFF for the next runs" ;;
                *)   [ -e firmware/screen-on ] && echo "screen: on" || echo "screen: off" ;;
            esac ;;
+    #: display notch on|off  Windows 2560x1600 on the Air's screen, below the notch (with screen on)
+    #: display probe on|off  read-only DCP/DART register probe in hv.log (experimental)
+    #: display log  the last run's display report ('display:', 'gpu:', 'fb mirror' lines)
+    display) mkdir -p firmware
+           case "${2:-}" in
+               notch|probe)
+                   case "${3:-on}" in
+                       on)  touch "firmware/display-$2"; echo "display $2 ON for the next runs"
+                            [ "$2" = notch ] && ! [ -e firmware/screen-on ] &&
+                                echo "note: only visible on the Air with  j613 screen on" ;;
+                       off) rm -f "firmware/display-$2"; echo "display $2 off" ;;
+                       *)   echo "j613 display $2 on|off"; exit 1 ;;
+                   esac ;;
+               log) grep -a -E "display:|gpu:|fb mirror" hv.log | tail -80 ;;
+               *)   for s in notch probe; do
+                        [ -e "firmware/display-$s" ] && echo "display $s: on" || echo "display $s: off"
+                    done ;;
+           esac ;;
     #: usb reset|normal  experimental guest-USB reset at Windows' xHCI start
     #: usb tunables  experimental: the reset + macOS's USB controller tunables (ADT) after it
     #: usb hotplug [on|watch|off]  experimental: plug/unplug USB devices while Windows runs
