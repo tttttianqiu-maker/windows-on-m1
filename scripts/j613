@@ -163,6 +163,22 @@ case "${1:-help}" in
                     case " $* " in *" bt "*) [ -e firmware/wifi-probe ] || [ -e firmware/wifi-boot ] || echo "note: bt needs: j613 wifi probe" ;; esac
                     case " $* " in *" diag "*) [ -e firmware/usb-reset ] || [ -e firmware/usb-tunables ] || [ -e firmware/usb-hotplug ] || echo "note: diag logs with: j613 usb reset (or tunables, hotplug)" ;; esac ;;
            esac ;;
+    #: pmp probe|start|on|off  T8122 PMP start (experimental, off by default): probe = read-only
+    #:                  checks + memcpy benchmark; on = start + CPU memory floor (one-way until
+    #:                  the Air reboots; docs/J613-GLASS-R3-pmp.md)
+    pmp)   mkdir -p firmware
+           case "${2:-}" in
+               probe) echo probe > firmware/pmp
+                      echo "PMP PROBE for the next runs (read-only checks + benchmark, nothing written)"
+                      echo "after a run: grep 'pmp:' hv.log (j613 hv)" ;;
+               start) echo start > firmware/pmp
+                      echo "PMP START for the next runs (experimental; one-way until the Air reboots)" ;;
+               on)    echo on > firmware/pmp
+                      echo "PMP START + CPU memory floor for the next runs (experimental; one-way until reboot)" ;;
+               off)   rm -f firmware/pmp; echo "PMP off" ;;
+               "")    [ -e firmware/pmp ] && echo "pmp: $(cat firmware/pmp)" || echo "pmp: off" ;;
+               *)     echo "j613 pmp probe|start|on|off"; exit 1 ;;
+           esac ;;
     #: wifi probe|boot|off  built-in Wi-Fi test: probe = PCIe link, chip, OTP; boot = + firmware
     #: wifi add "<name>"  save a network (password asked twice, not shown); up to 8, the
     #:                    strongest one in range is joined (WPA3 or WPA2), reconnects itself
