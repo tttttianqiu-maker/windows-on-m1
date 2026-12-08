@@ -8231,3 +8231,21 @@ Superseded by EXP-20261107-024 before a hardware run (build 15 was never booted)
   device enumerates in Windows. Rejected if the log line appears and USB stays dead.
 - Failure modes: "none applied" (ADT has no lists: inconclusive); crash at Windows' xHCI
   start = `j613 usb normal`.
+
+### EXP-20261208-066 — build 57: Glass round 3 (all switches off), then one switch per run (planned)
+
+- Recorded 2026-12-08 22:00 UTC. Build 57 = `j613-glass-57.tar.gz`, built in Docker from
+  claude/project-thread-nsan83 (root, m1n1, Mu commits and SHA-256 in its MANIFEST.json and
+  in the change ledger rows CHG-20261208-03). Driver package unchanged from build 56
+  (CI run 47863592930); the palm rules need a later package.
+- Variables vs build 56, always on: MCC carveout fallback + count fix, read-only T8122 and
+  display reports, DCP 14.x fixes, rtkit_boot 10 s timeout, Mu SMBIOS (Apple M3, 8 cores)
+  and PPTT caches. Everything else is opt-in: `j613 pmp`, `cpu`, `sensors`, `display`,
+  `usbio`, `m3` (docs/J613-GLASS-R3.md).
+- Run: docs/J613-TONIGHT.md, build 57 sections B (all off) and C (one switch per run).
+- Expected run 1: same as build 56 run 1; Windows About shows Apple M3; hv.log has the MCC
+  report (carveouts unmapped, `__OS_LOG` location vs m1n1) and the display ADT report.
+  Runs C: `pmp: checks passed` + benchmark; `sensors:` values plausible; `cpufreq:` governor
+  armed without fail-safe.
+- Failure modes: Windows asks to reactivate (SMBIOS identity); a crash after `__OS_LOG`
+  report says "inside m1n1" = SError lead; a switch run crashes = turn that switch off.

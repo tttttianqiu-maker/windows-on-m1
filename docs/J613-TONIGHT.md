@@ -1,3 +1,47 @@
+# J613: build 57, Glass round 3 (EXP-20261208-066)
+
+Everything from build 56 plus the Glass round-3 work (docs/J613-GLASS-R3.md). All new
+switches are off, so run 1 is build 56 with bug fixes and new read-only report lines.
+Build 57 also changes Mu (SMBIOS, cache table), so it is a download, not `j613 build`.
+If build 56's step A (macOS visit) was never done, do it first (section below).
+
+## A. Get the build
+
+Save `j613-glass-57.tar.gz` (from Claude) into `~/Downloads` on the Hackintosh.
+
+## B. Run 1: everything off
+
+```
+j613 pull
+j613 usb normal
+j613 clock on
+j613 mtp on
+j613 go 57
+```
+
+At the desktop:
+   - Settings > System > About: should say Apple M3, 8 cores (before: M1, 6)
+   - Settings > System > Activation: note if it asks to reactivate
+   - type, scroll, click as usual
+Then `j613 input` and `j613 collect`, keep the file. Shut Windows down from Start.
+
+## C. One switch per run (optional, any order; `j613 collect` after each)
+
+```
+j613 pmp probe      # read-only PMP checks + memory benchmark      (undo: j613 pmp off)
+j613 again
+```
+```
+j613 sensors on     # SMC temperatures, read-only                   (undo: j613 sensors off)
+j613 again
+```
+```
+j613 cpu auto       # CPU clocks follow load, capped by temperature (undo: j613 cpu off)
+j613 again
+```
+Only after `pmp probe` said "checks passed": `j613 pmp on` (starts the power processor,
+one-way until the Air reboots; faster memory). If a run crashes, turn that switch off.
+
 # J613: build 56, two runs (EXP-20261207-064, EXP-20261207-065)
 
 Build 55's run (if it has not run yet) with the new keyboard/trackpad driver (palm rule,

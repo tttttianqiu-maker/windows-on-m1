@@ -61,7 +61,7 @@ This file is the operational state for an agent running **on the Hackintosh**
 - Commit before building so MANIFEST.json says `source_dirty: false`.
 - CI artifacts without login and the trackpad firmware: see docs/J613-HANDOFF.md §3, §6.
 
-## State (2026-12-03)
+## State (2026-12-08)
 
 Working:
 - SMP, Windows 11 Pro on the internal SSD (assisted, virtual display only;
@@ -75,6 +75,9 @@ Working:
   build-j613-mtp-arm64; host tests `tests/test_apple_input_j613.py`).
 
 Open, in priority order:
+0000. **Build 57 (2026-12-08, EXP-20261208-066, docs/J613-TONIGHT.md top)**: Glass round 3
+   (docs/J613-GLASS-R3.md): MCC carveout fallback + T8122 report, DCP 14.x fixes, Mu SMBIOS
+   M3/PPTT caches, opt-in `j613 pmp|cpu|sensors|display|usbio|m3`. Download build (Mu changed).
 000. **Build 55 (2026-12-03, EXP-20261203-063, docs/J613-TONIGHT.md top)**: build 54's run
    (never ran) + round-3 bug hunt (CHG-20261203-001..012: vGIC SPI priorities, PSCI CPU_ON,
    ICC traps, NVMe shutdown flush + lost IRQ, virtio alignment, escan bounds, adt.rs tree,
