@@ -47,6 +47,9 @@ case "${1:-help}" in
     doctor) exec sh scripts/j613-doctor.sh ;;
     #: collect   one report file on the Desktop to send to Claude (no firmware, no Wi-Fi password)
     collect) exec sh scripts/j613-collect.sh ;;
+    #: triage [file]  short fix list from the newest collect report (else hv.log, or the
+    #:             file/folder given); --json for Claude, -v shows the log lines
+    triage) shift; exec python3 tools/j613/triage.py "$@" ;;
     #: hv        last 60 lines of hv.log
     hv)    tail -60 hv.log ;;
     #: build N   build m1n1 natively (no Docker), reuse Mu -> ~/Downloads/j613-N.tar.gz
