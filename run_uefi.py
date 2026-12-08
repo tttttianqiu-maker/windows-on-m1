@@ -495,6 +495,24 @@ if _lid_mode:
     except Exception as e:  # older m1n1 without P_HV_LID_MODE
         print(f"WARNING: this m1n1 cannot serve the lid switch + power button ({e})")
 
+# `j613 pmp probe|start|on`: m1n1 checks and starts the T8122 PMP (+ the CPU memory floor)
+# at hv_start, before the guest. One-way until reboot; off by default (tools/j613/pmp.py,
+# docs/J613-GLASS-R3-pmp.md).
+try:
+    from tools.j613 import pmp as _pmp
+    _pmp_mode = _pmp.mode_from(os.environ, pathlib.Path(__file__).resolve().parent / "firmware")
+except ValueError as e:
+    print(f"WARNING: {e}; the PMP stays off")
+    _pmp_mode = 0
+if _pmp_mode:
+    try:
+        if p.hv_pmp_mode(_pmp_mode) == 1:
+            print(f"PMP: {_pmp.describe(_pmp_mode)} (hv.log 'pmp:')")
+        else:
+            print("WARNING: m1n1 refused the PMP mode (hv.log 'pmp:')")
+    except Exception as e:  # older m1n1 without P_HV_PMP_MODE
+        print(f"WARNING: this m1n1 cannot start the PMP ({e})")
+
 # `j613 kbdlight on [level]`: m1n1 drives the keyboard backlight (fpwm1) and takes
 # Fn+F5/Fn+F6 for darker/brighter. Experimental, off by default.
 _kbl = pathlib.Path(__file__).resolve().parent / "firmware" / "kbdlight"
