@@ -1,3 +1,83 @@
+# J613: build 56, two runs (EXP-20261207-064, EXP-20261207-065)
+
+Build 55's run (if it has not run yet) with the new keyboard/trackpad driver (palm rule,
+round-3 fixes, CI run 47863592930) and, in the second run only, the USB tunables. About
+35 minutes. Use this instead of the build 55 section below.
+
+## A. On the Air, in macOS (one visit)
+
+```
+curl -fsSL https://raw.githubusercontent.com/tttttianqiu-maker/windows-on-m1/9c3905751b437ed06ebb6d9e4f809692f13672c8/scripts/j613-netkvm.sh -o /tmp/netkvm.sh && bash /tmp/netkvm.sh --password-only
+curl -fsSL https://raw.githubusercontent.com/tttttianqiu-maker/windows-on-m1/9c3905751b437ed06ebb6d9e4f809692f13672c8/scripts/j613-windows-diag.sh -o /tmp/diag.sh && bash /tmp/diag.sh
+```
+
+Stages the never-expire password job and the new driver package (AppleMtpInput.sys
+SHA-256 15599b61...). Shut down.
+
+## B. On the Hackintosh: build
+
+There is no download: the tarball is built here, from `j613-bringup`.
+
+```
+j613 pull
+j613 build 56
+```
+
+Writes `~/Downloads/j613-56.tar.gz` (m1n1 compiled here, Mu firmware reused from the
+installed build). If it stops with "Mu needs a real (Docker/Linux) build", the installed
+build is older than 55: run build 55 (`j613 go 55`) once first, then `j613 build 56` again.
+
+## C. Run 1 (EXP-064): driver + palm rule, USB as before
+
+```
+j613 usb normal
+j613 clock off
+j613 mtp on
+j613 battery off
+j613 go 56
+```
+
+At the desktop wait 2 minutes, then:
+   - type; Caps Lock LED; Fn+Esc then F12 = volume up
+   - Settings > Bluetooth & devices > Touchpad: full page; two-finger scroll, three-finger swipe
+   - new: rest a palm on the pad while typing, then point and scroll with one/two fingers
+     for a minute. Palms must not move the pointer, no finger may go dead mid-gesture.
+`j613 input`, keep the output. Shut Windows down from the Start menu. Then the real clock:
+
+```
+j613 clock on
+j613 again
+```
+
+Windows signs in by itself. `j613 input`, then `j613 collect`, keep the file.
+
+## D. Run 2 (EXP-065): USB tunables, nothing else changed
+
+Before the run, plug a USB stick or mouse into the Windows USB-C port (the one the
+Hackintosh cable is NOT in; docs/J613-USB-HOTPLUG.md).
+
+```
+j613 usb tunables
+j613 again
+```
+
+At the desktop: does the USB device show up? Then `j613 hv | grep -E "DRD tunables|ordered reset"`
+and `j613 collect`. Afterwards `j613 usb normal`.
+
+## E. Send Claude
+
+Both `j613 input` outputs, both collect files, the `j613 hv | grep` line, and on the next
+macOS visit `bash /tmp/diag.sh --read` and `bash /tmp/netkvm.sh --read`.
+
+| You see | Do |
+|---|---|
+| "password has expired" with clock off | `j613 clock 2024-04-02`, `j613 again` |
+| Windows resets or blue-screens once the keyboard driver starts | `j613 mtp off`, `j613 again`, then `j613 collect` |
+| A finger stops working while a palm rests | note it, keep `j613 collect`: the palm thresholds are unverified on J613 |
+| Run 2 crashes or hangs at Windows' USB start | `j613 usb normal`, `j613 again`, `j613 collect` |
+| "DRD tunables: ... missing" in hv.log | the J613 ADT has no such list: run 2 equals `j613 usb reset`, note it |
+| Never reaches "Running proxy..." | `j613 go 55`, tell Claude |
+
 # J613: build 55, one run (EXP-20261203-063)
 
 Build 54's run (it never ran) with about 40 more bug fixes in m1n1, Mu and the

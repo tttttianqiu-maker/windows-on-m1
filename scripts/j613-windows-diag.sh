@@ -87,8 +87,8 @@ if [ "$REPAIR" = 1 ]; then rm -f "$J/no-repair.flag"; else echo "owner: diagnose
 # Driver package for the repair: the same CI artifact and checksum the prep stages
 # CI run of .github/workflows/apple-input-wdk.yml (job build-j613-mtp-arm64; the log's
 # "J613-SHA256" lines give the checksum). A staged package with another .sys is replaced.
-DRV_RUN=46279947765
-DRV_SHA=ea393780811a7f4ac5a886b47fb8805d5dd3ef3511c4f806e86708a4b0aafbb5
+DRV_RUN=47863592930
+DRV_SHA=15599b61fcc063c9b9f2ec3f382d6bdbead06293e3963ed397c9e70400f5f044
 staged_is_current() {
     [ -f "$W/j613-drivers/AppleMtpInput.inf" ] && ls "$W"/j613-drivers/*.cat >/dev/null 2>&1 &&
         echo "$DRV_SHA  $W/j613-drivers/AppleMtpInput.sys" | shasum -a 256 -c - >/dev/null 2>&1
