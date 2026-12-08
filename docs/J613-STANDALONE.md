@@ -55,6 +55,8 @@ Status values:
 | Board/layout pin (`--phys-base`, predicted guest base) | `J613_AUTONOMOUS_LAYOUT` (generated from `config/j613-guest-layout.json`), `hv_assisted_layout_compute` in `prepare_boot_data` | ported, tested (layout generator `--check`, golden test) |
 | Launch descriptor / `capture_contract` at 4 checkpoints | `hv_launch_golden_j613_init`, `HV_J613_STANDALONE_*_SCHEMA`, `check_checkpoint` | ported, tested (`hv_launch_golden_j613_test`) |
 | `--allow-unsupported-cpufreq` | PLATFORM stage: a `cpufreq_init` failure is logged and is not fatal | ported |
+| `j613 cpu fixed\|auto` (P_HV_CPUFREQ_MODE before `cpufreq_init`) | `cpu=`: `hv_cpufreq_set_mode` in PLATFORM before `cpufreq_init`; reset to off if the launch falls back to the proxy | ported (round 4), parser tested vs `tools/j613/cpu.py` |
+| `j613 m3 <name>` (P_HV_M3_TUNE before `hv.init()`) | `m3=`: `m3_tune_set` in STAGE2 right before `hv_init` | ported (round 4), tested vs `m3tune.py` |
 | `--no-guest-gxf` | `enter_guest`: no SPRR/GXF set-up | ported |
 | `firmware/*` switch files (`j613 mtp/screen/usb/battery/kbdlight`) | `hv_j613_config_parse` on `m1n1/j613-standalone.conf`, `read_switches` | ported, tested (`hv_j613_config_test`, `tests/test_j613_standalone_config.py`) |
 | `HV.load_raw`: copy ADT, TrustCache, SEPFW, preoslog, Mu; boot args; RVBARs | `prepare_boot_data`, `prepare_secondary_rvbars` | ported |
@@ -71,12 +73,18 @@ Status values:
 | vUART | `map_vuart`. With a host bound it uses USB; otherwise the physical UART, which nobody reads on the Air | ported |
 | `tba.video` | boot args in `prepare_boot_data` | ported |
 | Framebuffer validation against RAM, firmware and ramdisk | `hv_j613_layout_regions`, golden regions | ported, tested |
-| `HV.start`: `fb_improve_logo`, `fb_shutdown(True)` | `apply_switches` | ported |
-| `configure_display_consumers`: clear the FB, stream to the host, `j613 screen on` panel mirror | `apply_switches` (`hv_configure_fb_stream`, `hv_configure_fb_mirror`) | ported. Without a host the panel mirror is the only display |
+| `HV.start`: `fb_improve_logo`, `fb_shutdown(True)` | end of `apply_switches`, after every other switch, as in `HV.start()` | ported |
+| `configure_display_consumers`: clear the FB, stream to the host, `j613 display`, `j613 screen on` panel mirror | `configure_display` (`hv_configure_fb_stream` only with a host bound in the boot window, `hv_display_call`, `hv_configure_fb_mirror`) | ported. Without a host the panel mirror is the only display |
 | Trackpad firmware (`firmware/tpmtfw-j613.bin`) | `load_trackpad_firmware`: `m1n1/tpmtfw-j613.bin`, else `vendorfw/firmware.cpio`; HIDF check; `hv_dchid_set_mt_firmware` | ported, tested (cpio/HIDF) |
 | `j613 usb reset` | `hv_usb_ordered_reset` | ported |
 | `j613 battery on` | `hv_battery_set_mode` | ported |
 | `j613 kbdlight on N` | `hv_kbdlight_setup` | ported |
+| `j613 usbio diag\|gblhost\|bt` | `usbio=`: `hv_usbio_set_mode` (before the USB reset), `hv_usbio_bt_probe` after the Wi-Fi start | ported (round 4), tested vs `usbio.py` |
+| `j613 usb hotplug on\|watch` | `usb_hotplug=`: `hv_usb_hotplug_set_mode` after the USB reset | ported (round 4), tested vs `usb_hotplug.py` |
+| `j613 lid on\|poll` | `lid=`: `hv_lid_set_mode` | ported (round 4), tested vs `lid.py` |
+| `j613 sensors on` | `sensors=`: `hv_sensors_set_mode` | ported (round 4) |
+| `j613 pmp probe\|start\|on` | `pmp=`: `hv_pmp_set_mode`; the start itself runs in `hv_start` (after the ESP log is sealed) | ported (round 4), tested vs `pmp.py` |
+| `j613 display` report / `probe` / `notch` | `configure_display`: the ADT report every boot, `display_probe=`, `display_notch=` (boot args height 1600, mirror below the notch; the reserved window and launch contract keep 1664 rows) | ported (round 4) |
 | `--ramdisk` | not loaded; its window is kept free (Windows boots from the SSD) | not needed |
 | `j613 clock` → `/chosen wom-wall-clock` (host clock, `tools/j613/guest_clock.py`) | `hv_j613_wall_clock_apply` (`hv_j613_rtc_hw.c`: SMC `CLKM` + PMU `rtc_offset` over SPMI) on `hv_j613_rtc.c`; `clock=`, `tz=`, `utc_offset_minutes=` | ported, tested (`hv_j613_rtc_test`, `tests/test_j613_standalone_config.py` vs guest_clock.py and the tz database, `tests/test_j613_standalone_adt.py` byte-for-byte vs run_uefi.py). See [Wall clock](#wall-clock) |
 | Built-in Wi-Fi (`j613 wifi probe/boot`, `j613 wifi add`, P_HV_WIFI 0/1/3/4) | `hv_j613_wifi.c` (`wifi=` switch, files from the ESP), selection/NVRAM/networks check in `wlan_files.c` | ported, tested (C vs `tools/j613/wifi_fw.py`/`wifi_net.py` on shared fixtures: `tests/test_j613_standalone_wifi.py`; `wlan_files_test`; background join in `tests/c/test_brcm_msgbuf.c`). See "Wi-Fi" below |
@@ -268,6 +276,22 @@ Things to check in the file:
   only`.
 - `previous boot: recovered…`: DRAM survived the reset.
 - The last lines before `entering guest`: how far the boot got.
+
+## The helper on the Air: scripts/j613-standalone.sh (round 4)
+
+In macOS on the Air, in the repo, all with `sudo` (docs/J613-R4-standalone.md):
+
+| command | what it does |
+|---|---|
+| `install <build.tar.gz>` | checks the build (only `debug-uart/`, SHA256SUMS incl. boot.bin), then `install-esp.sh install` (original boot.bin kept once in `/var/backups/m1n1-windows/`). Writes no conf. |
+| `on [key=value ...]` | writes `m1n1/j613-standalone.conf` from the example: `standalone=on`, `trackpad=on` only if `m1n1/tpmtfw-j613.bin` is on the ESP, other keys as given (only keys the example has). Refuses before `install`. |
+| `off` | removes the conf only (back to "Running proxy..."). |
+| `status` / `log` | read-only: what is installed, the conf, the files; the ESP log. |
+| `restore` | `install-esp.sh restore` + removes the conf. |
+
+The ESP is the one partition named "EFI - WINDO" (or `--disk diskXsY`), and it must be an
+internal EFI/msdos partition holding `m1n1/boot.bin`, or the script stops without a change.
+A replaced or removed conf is copied to `/var/backups/m1n1-windows/<disk>.j613-standalone.conf.prev`.
 
 ## What installing it would need (not done; owner's yes first, CLAUDE.md)
 
