@@ -83,6 +83,16 @@ case "${1:-help}" in
                         [ -e "firmware/display-$s" ] && echo "display $s: on" || echo "display $s: off"
                     done ;;
            esac ;;
+    #: gpu probe on|off  read-only GPU identity report in hv.log ('gpu:'; no GPU access, docs/J613-R4-gpu.md)
+    #: gpu log  the last run's GPU report
+    gpu)   mkdir -p firmware
+           case "${2:-} ${3:-}" in
+               "probe on")  touch firmware/gpu-probe; echo "GPU probe ON for the next runs (read-only; after a run: j613 gpu log)" ;;
+               "probe off") rm -f firmware/gpu-probe; echo "GPU probe off" ;;
+               "log "*)     grep -a "gpu:" hv.log | tail -60 ;;
+               " ")         [ -e firmware/gpu-probe ] && echo "gpu probe: on" || echo "gpu probe: off" ;;
+               *)           echo "j613 gpu probe on|off | j613 gpu log"; exit 1 ;;
+           esac ;;
     #: usb reset|normal  experimental guest-USB reset at Windows' xHCI start
     #: usb tunables  experimental: the reset + macOS's USB controller tunables (ADT) after it
     #: usb hotplug [on|watch|off]  experimental: plug/unplug USB devices while Windows runs

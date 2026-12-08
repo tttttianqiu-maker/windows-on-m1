@@ -561,6 +561,14 @@ if os.environ.get("J613_SENSORS") == "1" or (pathlib.Path(__file__).resolve().pa
         print("SMC sensors (read-only, hv.log 'sensors:'): " + ("ON" if p.hv_sensors_mode(1) == 1 else "FAILED"))
     except Exception as e:  # older m1n1 without P_HV_SENSORS
         print(f"WARNING: this m1n1 cannot serve the SMC sensors ({e})")
+# `j613 gpu probe on`: m1n1 logs the GPU's identity, read-only (hv_gpu.c, tools/j613/gpu.py,
+# docs/J613-R4-gpu.md, hv.log 'gpu:'). Off by default.
+from tools.j613 import gpu as _gpu
+if _gpu.enabled(os.environ, pathlib.Path(__file__).resolve().parent / "firmware"):
+    try:
+        print("GPU probe (read-only, hv.log 'gpu:'): " + _gpu.describe(p.hv_gpu(_gpu.OP_REPORT, hv.phys_base, mem_top)))
+    except Exception as e:  # older m1n1 without P_HV_GPU
+        print(f"WARNING: this m1n1 cannot report the GPU ({e})")
 # `j613 pmp probe|start|on`: m1n1 checks and starts the T8122 PMP (+ the CPU memory floor)
 # at hv_start, before the guest. One-way until reboot; off by default (tools/j613/pmp.py,
 # docs/J613-GLASS-R3-pmp.md).
