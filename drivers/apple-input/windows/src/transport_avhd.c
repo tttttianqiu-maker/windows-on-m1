@@ -205,6 +205,7 @@ static VOID AiAvhdDispatchKeyboard(PAI_DEVICE_CONTEXT Context,
         return;
     }
     AiCounterIncrement(&Context->Diagnostics.KeyboardReportAcceptedCount);
+    AiTrackpadPipelineNoteKeyboard(Context, Report, Length);
     if (Context->TransportOnly || !Context->PublishKeyboard)
         return;
     status = AiVhfFrontendSubmitKeyboard(Context, Report, Length);

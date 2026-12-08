@@ -60,9 +60,26 @@ the AVHD page (`AI_AVHD_IPA`); MAGIC/VERSION decide whether it is m1n1's.
     Crossing fingers and a dropped firmware id keep their Windows contact
     ID. A contact that jumps more than about 38 mm in one frame while its
     firmware id changes is reported as a lift plus a new touch.
-  * Palm rejection: Confidence is cleared for MTP contact type 7 and for
-    contacts with a touch major or minor over 800 (the Apple palm size in
-    Linux libinput). It stays cleared for the rest of that contact's life.
+  * Palm rejection: Confidence is cleared for contacts with a touch major
+    or minor over 800 (the Apple palm size in Linux libinput), a tool area
+    over 2200, or a hand class (6, 7, 8, 12) with a tool area over 1200 in
+    two reports in a row (Glass rule, docs/J613-GLASS-2026-12-07.md). It
+    stays cleared for the rest of that contact's life.
+  * Optional palm rules, all off by default (Windows' own Settings >
+    Touchpad > "Touchpad sensitivity" already ignores touches while you
+    type). DWORDs under
+    `HKLM\SYSTEM\CurrentControlSet\Services\AppleMtpInput\Parameters`,
+    read when the device starts (disable/enable the device or reboot):
+    * `PalmTypingDelayMs` (0 to 2000; Glass uses 300): a touch that starts
+      within this time after a new key press is a palm for its life.
+    * `PalmEdgeZonePercent` (0 to 35; Glass uses 10): within that time, a
+      finger in the left or right strip this wide (percent of the pad
+      width) becomes a palm even if it was pointing.
+    * `PalmClickSuppression` (0/1): a click that starts while only palms
+      touch is not reported until the button comes up.
+    The devnode's Device Parameters key gets `PalmOptions` and the counters
+    `PalmTypingRejections`, `PalmEdgeRejections`, `PalmClicksSuppressed` at
+    every D0 exit (sleep, disable, shutdown).
   * At most 5 contacts, the descriptor's maximum. A sixth finger is ignored
     until it lifts. A lifted contact is reported once with Tip clear, and
     repeated empty frames are not sent again.

@@ -43,6 +43,10 @@ AddReg=AppleMtpInput_ServiceParameters
 HKR,Parameters,TransportOnly,0x00010001,0
 HKR,Parameters,PublishKeyboard,0x00010001,1
 HKR,Parameters,PublishTrackpad,0x00010001,1
+; optional palm rules, off (0); NOCLOBBER keeps a value set by hand across upgrades
+HKR,Parameters,PalmTypingDelayMs,0x00010003,0
+HKR,Parameters,PalmEdgeZonePercent,0x00010003,0
+HKR,Parameters,PalmClickSuppression,0x00010003,0
 
 [AppleMtpInput_Install.NT.Wdf]
 KmdfService=AppleMtpInput,AppleMtpInput_Wdf

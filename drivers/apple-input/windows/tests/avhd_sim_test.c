@@ -12,6 +12,7 @@
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
+#include <wchar.h>
 
 #include "apple_input_device.h"
 #include "apple_input_avhd.h"
@@ -123,7 +124,11 @@ static struct {
 AI_DEVICE_CONTEXT *AiGetDeviceContext(WDFOBJECT o) { (void)o; return &g_ctx; }
 void RtlZeroMemory(void *p, size_t n) { memset(p, 0, n); }
 void RtlCopyMemory(void *d, const void *s, size_t n) { memcpy(d, s, n); }
-void RtlInitUnicodeString(PUNICODE_STRING u, PCWSTR s) { (void)u; (void)s; }
+void RtlInitUnicodeString(PUNICODE_STRING u, PCWSTR s)
+{
+    u->Buffer = (wchar_t *)s;
+    u->Length = u->MaximumLength = (USHORT)(wcslen(s) * sizeof(wchar_t));
+}
 LONG64 InterlockedIncrement64(volatile LONG64 *p) { return ++*p; }
 LARGE_INTEGER KeQueryPerformanceCounter(LARGE_INTEGER *f)
 {
@@ -174,13 +179,59 @@ void WDF_TIMER_CONFIG_INIT(WDF_TIMER_CONFIG *c, EVT_WDF_TIMER *f) { (void)f; mem
 NTSTATUS WdfTimerCreate(WDF_TIMER_CONFIG *c, WDF_OBJECT_ATTRIBUTES *a, WDFTIMER *t) { (void)c; (void)a; *t = (WDFTIMER)1; return STATUS_SUCCESS; }
 void WDF_INTERRUPT_CONFIG_INIT(WDF_INTERRUPT_CONFIG *c, EVT_WDF_INTERRUPT_ISR *f, void *d) { (void)f; (void)d; memset(c, 0, sizeof(*c)); }
 NTSTATUS WdfInterruptCreate(WDFDEVICE d, WDF_INTERRUPT_CONFIG *c, WDF_OBJECT_ATTRIBUTES *a, WDFINTERRUPT *i) { (void)d; (void)c; (void)a; *i = (WDFINTERRUPT)1; return STATUS_SUCCESS; }
-NTSTATUS WdfDriverOpenParametersRegistryKey(WDFDRIVER d, ULONG m_, WDF_OBJECT_ATTRIBUTES *a, WDFKEY *k) { (void)d; (void)m_; (void)a; (void)k; return STATUS_NOT_SUPPORTED; }
-NTSTATUS WdfRegistryQueryULong(WDFKEY k, PUNICODE_STRING n, PULONG v) { (void)k; (void)n; (void)v; return STATUS_NOT_SUPPORTED; }
+/*
+ * Registry: Services\AppleMtpInput\Parameters (read, g_params) and the
+ * devnode's Device Parameters (written, g_written). The start record
+ * (device_avhd.c) is covered by avhd_start_test.c.
+ */
+static struct { const wchar_t *name; ULONG value; } g_params[8];
+static struct { wchar_t name[32]; ULONG value; } g_written[64];
+static int g_written_count;
+static BOOLEAN g_device_key;
+NTSTATUS WdfDriverOpenParametersRegistryKey(WDFDRIVER d, ULONG m_, WDF_OBJECT_ATTRIBUTES *a, WDFKEY *k)
+{
+    (void)d; (void)m_; (void)a;
+    *k = (WDFKEY)(uintptr_t)1;
+    return STATUS_SUCCESS;
+}
+NTSTATUS WdfRegistryQueryULong(WDFKEY k, PUNICODE_STRING n, PULONG v)
+{
+    (void)k;
+    for (size_t i = 0; i < sizeof(g_params) / sizeof(g_params[0]); i++) {
+        if (g_params[i].name && !wcscmp(g_params[i].name, n->Buffer)) {
+            *v = g_params[i].value;
+            return STATUS_SUCCESS;
+        }
+    }
+    return STATUS_NOT_SUPPORTED;     /* value absent */
+}
 void WdfRegistryClose(WDFKEY k) { (void)k; }
-/* the start record (device_avhd.c) is covered by avhd_start_test.c: no registry here */
-NTSTATUS WdfDeviceOpenRegistryKey(WDFDEVICE d, ULONG t, ULONG a, WDF_OBJECT_ATTRIBUTES *o, WDFKEY *k) { (void)d; (void)t; (void)a; (void)o; (void)k; return STATUS_NOT_SUPPORTED; }
+NTSTATUS WdfDeviceOpenRegistryKey(WDFDEVICE d, ULONG t, ULONG a, WDF_OBJECT_ATTRIBUTES *o, WDFKEY *k)
+{
+    (void)d; (void)t; (void)a; (void)o;
+    if (!g_device_key)
+        return STATUS_NOT_SUPPORTED;
+    *k = (WDFKEY)(uintptr_t)2;
+    return STATUS_SUCCESS;
+}
+static ULONG written(const wchar_t *name)
+{
+    for (int i = g_written_count - 1; i >= 0; i--)
+        if (!wcscmp(g_written[i].name, name))
+            return g_written[i].value;
+    return 0xdeadbeefu;
+}
 WDFDRIVER WdfGetDriver(void) { return NULL; }
-NTSTATUS WdfRegistryAssignULong(WDFKEY k, PUNICODE_STRING n, ULONG v) { (void)k; (void)n; (void)v; return STATUS_SUCCESS; }
+NTSTATUS WdfRegistryAssignULong(WDFKEY k, PUNICODE_STRING n, ULONG v)
+{
+    (void)k;
+    if (g_written_count < 64) {
+        wcsncpy(g_written[g_written_count].name, n->Buffer, 31);
+        g_written[g_written_count].name[31] = 0;
+        g_written[g_written_count++].value = v;
+    }
+    return STATUS_SUCCESS;
+}
 NTSTATUS WdfRegistryAssignValue(WDFKEY k, PUNICODE_STRING n, ULONG t, ULONG l, PVOID v) { (void)k; (void)n; (void)t; (void)l; (void)v; return STATUS_SUCCESS; }
 static CM_PARTIAL_RESOURCE_DESCRIPTOR g_res[2];
 ULONG WdfCmResourceListGetCount(WDFCMRESLIST l) { (void)l; return 2; }
@@ -941,6 +992,71 @@ static void test_no_interrupt_and_transport_only(void)
     device_cleanup();
 }
 
+/*
+ * Optional palm rules from the Parameters key (PalmTypingDelayMs,
+ * PalmEdgeZonePercent, PalmClickSuppression): off without them (every test
+ * above), on here; counters land in Device Parameters at D0 exit.
+ */
+static void test_palm_options(void)
+{
+    struct finger f1 = {1, 100, 0, 0, 0, 0, 0};
+    struct finger palm = {2, 1000, -1500, 900, 900, 0, 0};
+    static const UCHAR key_a[10] = {0x01, 0x00, 0x00, 0x04};
+    static const UCHAR key_up[10] = {0x01};
+    WDF_POWER_DEVICE_STATE d3 = 4;
+    const UCHAR *r = g_vhf[TP].last;
+
+    g_params[0].name = L"PalmTypingDelayMs";
+    g_params[0].value = 300;
+    g_params[1].name = L"PalmEdgeZonePercent";
+    g_params[1].value = 99;                 /* above 35: ignored, stays 0 */
+    g_params[2].name = L"PalmClickSuppression";
+    g_params[2].value = 1;
+    model_reset(2);
+    device_up();
+    assert(g_ctx.PalmOptions.typing_delay_ms == 300 && g_ctx.PalmOptions.edge_zone_percent == 0 &&
+           g_ctx.PalmOptions.suppress_palm_click);
+    all_ready();
+    tick();
+    assert(g_ctx.TrackpadVhfState == AiVhfRunning && g_ctx.MtpTracker.options.typing_delay_ms == 300);
+    set_feature(AI_PTP_REPORT_INPUT_MODE, 3);
+
+    /* a key press, then a touch 10 ms later: Tip without Confidence */
+    model_push(AI_AVHD_IFACE_KEYBOARD, key_a, sizeof(key_a));
+    irq();
+    g_now_us += 10000;
+    touch(&f1, 1, 0);
+    assert(r[0] == AI_PTP_REPORT_INPUT && PTP_COUNT(r) == 1 && ptp_flags(r, 0) == 2);
+    touch(NULL, 0, 0);
+    /* the key is still down (no new press): a touch 400 ms later points */
+    model_push(AI_AVHD_IFACE_KEYBOARD, key_a, sizeof(key_a));
+    irq();
+    g_now_us += 400000;
+    touch(&f1, 1, 0);
+    assert(PTP_COUNT(r) == 1 && ptp_flags(r, 0) == 3);
+    touch(NULL, 0, 0);
+    model_push(AI_AVHD_IFACE_KEYBOARD, key_up, sizeof(key_up));
+    irq();
+    /* a click with only a palm down is held back */
+    touch(&palm, 1, 0);
+    touch(&palm, 1, 1);
+    assert(PTP_COUNT(r) == 1 && ptp_flags(r, 0) == 2 && PTP_BUTTON(r) == 0);
+    touch(&palm, 1, 0);
+    touch(NULL, 0, 0);
+    assert(g_ctx.MtpTracker.counters.typing == 1 && g_ctx.MtpTracker.counters.clicks == 1);
+
+    /* D0 exit records what the rules did */
+    g_device_key = TRUE;
+    g_written_count = 0;
+    assert(AppleInputEvtDeviceD0ExitPreInterruptsDisabled(NULL, d3) == STATUS_SUCCESS);
+    assert(written(L"PalmOptions") == (300u | 0x01000000u));
+    assert(written(L"PalmTypingRejections") == 1 && written(L"PalmEdgeRejections") == 0 &&
+           written(L"PalmClicksSuppressed") == 1);
+    g_device_key = FALSE;
+    memset(g_params, 0, sizeof(g_params));
+    device_cleanup();
+}
+
 int main(void)
 {
     assert(AiAvhdVhfBackoffMs(1) == 100u && AiAvhdVhfBackoffMs(2) == 200u &&
@@ -951,6 +1067,7 @@ int main(void)
     test_mode_switch_edges();
     test_vhf_backoff_and_version1();
     test_no_interrupt_and_transport_only();
+    test_palm_options();
     printf("avhd_sim: all tests passed (kbd submits %d, ptp submits %d, irq acks %lu)\n",
            g_vhf[KBD].submits, g_vhf[TP].submits, (unsigned long)m.irq_acks);
     return 0;

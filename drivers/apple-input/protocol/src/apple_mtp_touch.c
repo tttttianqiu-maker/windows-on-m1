@@ -10,6 +10,11 @@
  * constant for a contact's lifetime, at most Contact Count Maximum (5)
  * contacts, later contacts are suppressed for their lifetime, a contact once
  * found unintentional keeps Confidence clear in all later reports.
+ *
+ * Optional palm rules (typing window, edge strips, palm-only click; all off
+ * unless ai_mtp_tracker_configure turns them on): the rules of Aurora Silicon
+ * Glass drivers/AppleSpiHid/AppleTrackpadPrecision.c (SPDX MIT, unified-windows
+ * ba7ea4b), reimplemented here; no Glass code is copied.
  */
 #include "apple_mtp.h"
 
@@ -216,8 +221,95 @@ static void mtp_sort(struct ai_mtp_out_frame *out)
 
 void ai_mtp_tracker_reset(struct ai_mtp_tracker *tracker)
 {
-    if (tracker)
-        AI_MEMSET(tracker, sizeof(*tracker));
+    if (!tracker)
+        return;
+    /* contacts, the typing window and the button go; the configuration stays */
+    AI_MEMSET(tracker->slots, sizeof(tracker->slots));
+    tracker->key_seen = false;
+    tracker->last_key_ms = 0;
+    tracker->button_down = false;
+    tracker->button_held_back = false;
+}
+
+void ai_mtp_tracker_configure(struct ai_mtp_tracker *tracker,
+                              const struct ai_mtp_palm_options *options,
+                              const struct ai_trackpad_axis_contract *axes)
+{
+    long long span;
+    long long margin;
+
+    if (!tracker)
+        return;
+    AI_MEMSET(&tracker->options, sizeof(tracker->options));
+    tracker->edge_valid = false;
+    tracker->edge_left = 0;
+    tracker->edge_right = 0;
+    if (!options)
+        return;
+    tracker->options.typing_delay_ms =
+        options->typing_delay_ms > AI_MTP_TYPING_DELAY_MAX_MS ?
+        (uint16_t)AI_MTP_TYPING_DELAY_MAX_MS : options->typing_delay_ms;
+    tracker->options.edge_zone_percent =
+        options->edge_zone_percent > AI_MTP_EDGE_ZONE_MAX_PERCENT ?
+        (uint8_t)AI_MTP_EDGE_ZONE_MAX_PERCENT : options->edge_zone_percent;
+    tracker->options.suppress_palm_click = options->suppress_palm_click;
+    if (tracker->options.edge_zone_percent == 0u || !axes || !axes->valid ||
+        !axes->x.valid || axes->x.logical_min >= axes->x.logical_max)
+        return;
+    span = (long long)axes->x.logical_max - axes->x.logical_min;
+    margin = span * tracker->options.edge_zone_percent / 100;
+    tracker->edge_left = (int32_t)(axes->x.logical_min + margin);
+    tracker->edge_right = (int32_t)(axes->x.logical_max - margin);
+    tracker->edge_valid = true;
+}
+
+void ai_mtp_tracker_note_key(struct ai_mtp_tracker *tracker, uint64_t now_ms)
+{
+    if (!tracker)
+        return;
+    tracker->key_seen = true;
+    tracker->last_key_ms = now_ms;
+}
+
+bool ai_mtp_keyboard_new_key(uint8_t last[6], const uint8_t *report, size_t length)
+{
+    bool found_new = false;
+    uint8_t i;
+    uint8_t j;
+
+    if (!last || !report || length < 9u || report[0] != 1u)
+        return false;
+    /* rollover error (usage 1 in the key slots): keep the last state */
+    if (report[3] == 1u && report[4] == 1u && report[5] == 1u && report[6] == 1u)
+        return false;
+    for (i = 0; i < 6u && !found_new; ++i) {
+        uint8_t key = report[3u + i];
+        bool seen = false;
+
+        if (key <= 1u)
+            continue;
+        for (j = 0; j < 6u; ++j) {
+            if (last[j] == key)
+                seen = true;
+        }
+        if (!seen)
+            found_new = true;
+    }
+    for (i = 0; i < 6u; ++i)
+        last[i] = report[3u + i];
+    return found_new;
+}
+
+static bool mtp_typing(const struct ai_mtp_tracker *tracker, uint64_t now_ms)
+{
+    return tracker->options.typing_delay_ms != 0u && tracker->key_seen &&
+        now_ms >= tracker->last_key_ms &&
+        now_ms - tracker->last_key_ms < tracker->options.typing_delay_ms;
+}
+
+static bool mtp_in_edge(const struct ai_mtp_tracker *tracker, int32_t x)
+{
+    return tracker->edge_valid && (x < tracker->edge_left || x > tracker->edge_right);
 }
 
 void ai_mtp_tracker_suppress(struct ai_mtp_tracker *tracker)
@@ -251,9 +343,30 @@ void ai_mtp_tracker_release(const struct ai_mtp_tracker *tracker,
     mtp_sort(out);
 }
 
+static enum ai_status mtp_tracker_update(struct ai_mtp_tracker *tracker,
+                                        const struct ai_mtp_frame *frame,
+                                        bool clocked, uint64_t now_ms,
+                                        struct ai_mtp_out_frame *out);
+
 enum ai_status ai_mtp_tracker_update(struct ai_mtp_tracker *tracker,
                                      const struct ai_mtp_frame *frame,
                                      struct ai_mtp_out_frame *out)
+{
+    return mtp_tracker_update(tracker, frame, false, 0, out);
+}
+
+enum ai_status ai_mtp_tracker_update_at(struct ai_mtp_tracker *tracker,
+                                        const struct ai_mtp_frame *frame,
+                                        uint64_t now_ms,
+                                        struct ai_mtp_out_frame *out)
+{
+    return mtp_tracker_update(tracker, frame, true, now_ms, out);
+}
+
+static enum ai_status mtp_tracker_update(struct ai_mtp_tracker *tracker,
+                                        const struct ai_mtp_frame *frame,
+                                        bool clocked, uint64_t now_ms,
+                                        struct ai_mtp_out_frame *out)
 {
     ai_mtp_cost_t cost[AI_MTP_MAX_FINGERS][AI_MTP_MAX_FINGERS];
     uint8_t old_slots[AI_MTP_MAX_FINGERS];
@@ -262,6 +375,9 @@ enum ai_status ai_mtp_tracker_update(struct ai_mtp_tracker *tracker,
     bool new_matched[AI_MTP_MAX_FINGERS];
     bool id_free[AI_PTP_MAX_CONTACTS];
     uint8_t old_count = 0;
+    uint8_t palms = 0;
+    uint8_t fingers = 0;
+    bool typing;
     bool rows_are_old;
     uint8_t rows;
     uint8_t columns;
@@ -272,7 +388,7 @@ enum ai_status ai_mtp_tracker_update(struct ai_mtp_tracker *tracker,
     AI_MEMSET(out, sizeof(*out));
     if (frame->count > AI_MTP_MAX_FINGERS)
         return AI_ERR_LENGTH;
-    out->button = frame->button;
+    typing = clocked && mtp_typing(tracker, now_ms);
 
     for (index = 0; index < AI_PTP_MAX_CONTACTS; ++index)
         id_free[index] = true;
@@ -341,6 +457,11 @@ enum ai_status ai_mtp_tracker_update(struct ai_mtp_tracker *tracker,
             slot->fw_id = contact->fw_id;
             if (contact->palm || (contact->hand_class && slot->hand_class))
                 slot->unconfident = true;
+            /* while typing, a pointing contact in an edge strip turns palm */
+            if (!slot->unconfident && typing && mtp_in_edge(tracker, contact->x)) {
+                slot->unconfident = true;
+                ++tracker->counters.edge;
+            }
             slot->hand_class = contact->hand_class;
             if (slot->admitted)
                 mtp_append(out, slot, true);
@@ -373,6 +494,11 @@ enum ai_status ai_mtp_tracker_update(struct ai_mtp_tracker *tracker,
         slot->y = contact->y;
         slot->fw_id = contact->fw_id;
         slot->unconfident = contact->palm;
+        /* a touch that starts inside the typing window is a palm */
+        if (!slot->unconfident && typing) {
+            slot->unconfident = true;
+            ++tracker->counters.typing;
+        }
         slot->hand_class = contact->hand_class;
         for (id = 0; id < AI_PTP_MAX_CONTACTS; ++id) {
             if (id_free[id]) {
@@ -386,9 +512,32 @@ enum ai_status ai_mtp_tracker_update(struct ai_mtp_tracker *tracker,
     }
 
     for (index = 0; index < AI_MTP_MAX_FINGERS; ++index) {
-        if (tracker->slots[index].active && !tracker->slots[index].admitted)
+        const struct ai_mtp_slot *slot = &tracker->slots[index];
+
+        if (!slot->active)
+            continue;
+        if (!slot->admitted)
             ++out->suppressed_count;
+        if (slot->unconfident)
+            ++palms;
+        else
+            ++fingers;
     }
+
+    /* a click that starts with only palms down is held back until release */
+    if (frame->button) {
+        if (!tracker->button_down) {
+            tracker->button_down = true;
+            tracker->button_held_back = tracker->options.suppress_palm_click &&
+                palms != 0u && fingers == 0u;
+            if (tracker->button_held_back)
+                ++tracker->counters.clicks;
+        }
+    } else {
+        tracker->button_down = false;
+        tracker->button_held_back = false;
+    }
+    out->button = frame->button && !tracker->button_held_back;
     mtp_sort(out);
     return AI_OK;
 }

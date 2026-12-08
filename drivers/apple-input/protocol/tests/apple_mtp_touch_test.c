@@ -384,12 +384,163 @@ static void test_mouse(void)
     assert(ai_mtp_mouse_encode(&mouse, &a, &o, &features, r, sizeof(r), &len) == AI_OK && len == 0);
 }
 
+static void step_at(const struct finger *f, uint8_t n, uint8_t buttons, uint64_t now,
+                    struct ai_mtp_out_frame *out)
+{
+    uint8_t r[AI_MTP_HEADER_SIZE + AI_MTP_MAX_FINGERS * AI_MTP_FINGER_SIZE];
+    struct ai_mtp_frame frame;
+    size_t len = build(r, f, n, buttons);
+
+    assert(ai_mtp_touch_decode(r, len, &frame) == AI_OK);
+    assert(ai_mtp_tracker_update_at(&tracker, &frame, now, out) == AI_OK);
+}
+
+/* Optional palm rules (Glass): typing window, edge strips, palm-only click. */
+static void test_palm_options(void)
+{
+    struct ai_trackpad_axis_contract a = axes();
+    struct ai_mtp_palm_options o;
+    struct ai_mtp_out_frame out;
+    struct finger mid = {1, 4, 2, 100, 0, 300, 250, 0};
+    struct finger left = {2, 4, 2, -2900, 0, 300, 250, 0};   /* x -3000..3200: left 10% */
+    struct finger palm = {3, 4, 2, 1000, -1500, 900, 900, 0}; /* size palm */
+    uint8_t last[6] = {0};
+    uint8_t kbd[10] = {1, 0, 0, 0, 0, 0, 0, 0, 0, 0};
+
+    /* default: everything off, a key press changes nothing */
+    memset(&tracker, 0, sizeof(tracker));
+    ai_mtp_tracker_note_key(&tracker, 1000);
+    step_at(&mid, 1, 0, 1010, &out);
+    assert(out.count == 1 && out.contacts[0].confident);
+    step_at(&mid, 0, 0, 1020, &out);
+    /* a click with only a palm down is reported unless asked otherwise */
+    step_at(&palm, 1, 1, 1030, &out);
+    assert(out.button && out.confident_count == 0 && out.active_count == 1);
+    step_at(&palm, 0, 0, 1040, &out);
+    assert(tracker.counters.typing == 0 && tracker.counters.clicks == 0);
+
+    /* configure: clamped, edge strips from the x range (6200 wide, 10% = 620) */
+    o.typing_delay_ms = 60000;
+    o.edge_zone_percent = 90;
+    o.suppress_palm_click = true;
+    ai_mtp_tracker_configure(&tracker, &o, &a);
+    assert(tracker.options.typing_delay_ms == AI_MTP_TYPING_DELAY_MAX_MS);
+    assert(tracker.options.edge_zone_percent == AI_MTP_EDGE_ZONE_MAX_PERCENT);
+    o.typing_delay_ms = 300;
+    o.edge_zone_percent = 10;
+    ai_mtp_tracker_configure(&tracker, &o, &a);
+    assert(tracker.edge_valid && tracker.edge_left == -2380 && tracker.edge_right == 2580);
+    /* reset keeps the configuration, drops the typing window */
+    ai_mtp_tracker_note_key(&tracker, 5000);
+    ai_mtp_tracker_reset(&tracker);
+    assert(tracker.options.typing_delay_ms == 300 && tracker.edge_valid && !tracker.key_seen);
+    /* no axes: no edge strips */
+    ai_mtp_tracker_configure(&tracker, &o, NULL);
+    assert(!tracker.edge_valid && tracker.options.typing_delay_ms == 300);
+    ai_mtp_tracker_configure(&tracker, &o, &a);
+
+    /* typing window: a touch that starts 299 ms after a key is a palm for life */
+    ai_mtp_tracker_note_key(&tracker, 10000);
+    step_at(&mid, 1, 0, 10299, &out);
+    assert(out.count == 1 && out.contacts[0].tip && !out.contacts[0].confident);
+    assert(tracker.counters.typing == 1);
+    step_at(&mid, 1, 0, 11000, &out);       /* window over: stays a palm */
+    assert(!out.contacts[0].confident);
+    step_at(&mid, 0, 0, 11010, &out);
+    /* a touch at 300 ms is outside the window */
+    ai_mtp_tracker_note_key(&tracker, 20000);
+    step_at(&mid, 1, 0, 20300, &out);
+    assert(out.contacts[0].confident && tracker.counters.typing == 1);
+    /* a pointing finger keeps pointing while typing, unless it is in an edge strip */
+    ai_mtp_tracker_note_key(&tracker, 20400);
+    step_at(&mid, 1, 0, 20410, &out);
+    assert(out.contacts[0].confident && tracker.counters.edge == 0);
+    {
+        struct finger moved = mid;
+
+        moved.x = 3000;                     /* right strip (> 2580) */
+        step_at(&moved, 1, 0, 20420, &out);
+        assert(!out.contacts[0].confident && tracker.counters.edge == 1);
+        step_at(&moved, 0, 0, 20430, &out);
+    }
+    /* outside the typing window an edge touch is a normal finger */
+    step_at(&left, 1, 0, 30000, &out);
+    assert(out.contacts[0].confident);
+    step_at(&left, 0, 0, 30010, &out);
+    /* a clock that went backwards is no typing window */
+    ai_mtp_tracker_note_key(&tracker, 40000);
+    step_at(&mid, 1, 0, 39990, &out);
+    assert(out.contacts[0].confident);
+    step_at(&mid, 0, 0, 39995, &out);
+    /* ai_mtp_tracker_update (no clock) never sees the window */
+    ai_mtp_tracker_note_key(&tracker, 0);
+    step(&mid, 1, 0, &out);
+    assert(out.contacts[0].confident);
+    step(&mid, 0, 0, &out);
+
+    /* palm-only click: held back for the whole press, counted once */
+    step_at(&palm, 1, 0, 50000, &out);
+    step_at(&palm, 1, 1, 50010, &out);
+    assert(!out.button && tracker.counters.clicks == 1);
+    {
+        struct finger both[2] = {palm, mid};
+
+        both[1].x = 0;                      /* a finger joins: the press stays held back */
+        step_at(both, 2, 1, 50020, &out);
+        assert(!out.button && out.confident_count == 1);
+        step_at(both, 2, 0, 50030, &out);   /* released */
+        assert(!out.button);
+        step_at(both, 2, 1, 50040, &out);   /* a new press with a finger down counts */
+        assert(out.button && tracker.counters.clicks == 1);
+        step_at(both, 0, 0, 50050, &out);
+    }
+    /* a click with nothing touching is not a palm click */
+    step_at(&mid, 0, 1, 50060, &out);
+    assert(out.button);
+    step_at(&mid, 0, 0, 50070, &out);
+    /* the button state goes with ai_mtp_tracker_reset */
+    step_at(&palm, 1, 1, 50080, &out);
+    assert(!out.button && tracker.counters.clicks == 2);
+    ai_mtp_tracker_reset(&tracker);
+    step_at(&mid, 1, 1, 50090, &out);
+    assert(out.button);
+    step_at(&mid, 0, 0, 50100, &out);
+
+    /* new key press detection (Glass rule) */
+    assert(!ai_mtp_keyboard_new_key(last, kbd, sizeof(kbd)));
+    kbd[1] = 0x02;                          /* Shift alone */
+    assert(!ai_mtp_keyboard_new_key(last, kbd, sizeof(kbd)));
+    kbd[3] = 0x04;                          /* + A */
+    assert(ai_mtp_keyboard_new_key(last, kbd, sizeof(kbd)));
+    assert(!ai_mtp_keyboard_new_key(last, kbd, sizeof(kbd)));   /* still held */
+    kbd[4] = 0x05;                          /* + B in the next slot */
+    assert(ai_mtp_keyboard_new_key(last, kbd, sizeof(kbd)));
+    kbd[3] = 0x05;                          /* A up, B moves to slot 0 */
+    kbd[4] = 0;
+    assert(!ai_mtp_keyboard_new_key(last, kbd, sizeof(kbd)));
+    memset(kbd + 3, 1, 6);                  /* rollover error: state kept */
+    assert(!ai_mtp_keyboard_new_key(last, kbd, sizeof(kbd)) && last[0] == 0x05);
+    memset(kbd + 3, 0, 6);
+    kbd[3] = 0x05;
+    assert(!ai_mtp_keyboard_new_key(last, kbd, sizeof(kbd)));
+    kbd[0] = 2;                             /* consumer report: not a key press */
+    kbd[3] = 0x06;
+    assert(!ai_mtp_keyboard_new_key(last, kbd, sizeof(kbd)));
+    kbd[0] = 1;
+    assert(!ai_mtp_keyboard_new_key(last, kbd, 8));
+    assert(!ai_mtp_keyboard_new_key(NULL, kbd, sizeof(kbd)));
+    ai_mtp_tracker_configure(NULL, &o, &a);
+    ai_mtp_tracker_note_key(NULL, 1);
+    memset(&tracker, 0, sizeof(tracker));
+}
+
 int main(void)
 {
     test_decode();
     test_tracker();
     test_ptp_encode();
     test_mouse();
+    test_palm_options();
     printf("apple_mtp_touch: all tests passed\n");
     return 0;
 }

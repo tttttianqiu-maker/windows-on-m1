@@ -191,7 +191,8 @@ NTSTATUS AiTrackpadPipelineProcessMtp(
         return STATUS_SUCCESS;
     }
     AiCounterIncrement(&Context->Diagnostics.TrackpadReportDecodedCount);
-    if (ai_mtp_tracker_update(&Context->MtpTracker, &frame, &output) != AI_OK) {
+    if (ai_mtp_tracker_update_at(&Context->MtpTracker, &frame,
+                                 AiNowMicroseconds() / 1000u, &output) != AI_OK) {
         ai_mtp_tracker_reset(&Context->MtpTracker);
         AiTrackpadReject(Context, AiTrackpadRejectTrack);
         return STATUS_SUCCESS;
@@ -265,6 +266,20 @@ NTSTATUS AiTrackpadPipelineProcessMtp(
     if (report_length)
         AiTrackpadSubmit(Context, report, report_length);
     return STATUS_SUCCESS;
+}
+
+/*
+ * The optional typing window (PalmTypingDelayMs): a key usage that was not
+ * down in the last keyboard report opens it. Called under the transport lock,
+ * like AiTrackpadPipelineProcessMtp, so the tracker sees one order of events.
+ */
+VOID AiTrackpadPipelineNoteKeyboard(PAI_DEVICE_CONTEXT Context,
+                                    const UCHAR *Report, SIZE_T Length)
+{
+    if (!Context || !Report || !Context->PalmOptions.typing_delay_ms)
+        return;
+    if (ai_mtp_keyboard_new_key(Context->KeyboardLastKeys, Report, Length))
+        ai_mtp_tracker_note_key(&Context->MtpTracker, AiNowMicroseconds() / 1000u);
 }
 
 /*
