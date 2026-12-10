@@ -112,6 +112,12 @@ RULES = [
     R("iop-crash", "crash", FAIL, r"rtkit\(([^)]*)\): IOP crashed",
       "coprocessor firmware crashed ({1})", SEND,
       M + "rtkit.c:405", "rtkit(mtp): IOP crashed!"),
+    R("iop-boot-timeout", "crash", FAIL,
+      r"rtkit\(([^)]*)\): IOP did not report power on within (\d+) ms",
+      "coprocessor {1} never reported power-on ({2} ms); it may still run: its buffers are kept",
+      "cold-boot the Air (hold power 10 s), then j613 again; " + SEND,
+      M + "rtkit.c:729",
+      "rtkit(mtp): IOP did not report power on within 10000 ms (state 0x20)"),
     R("unmapped-ipa", "crash", WARN, r"HV: Unmapped IPA 0x",
       "Windows touched addresses m1n1 does not map", SEND,
       M + "hv_vm.c:1197", "HV: Unmapped IPA 0x5300001000"),
@@ -153,6 +159,9 @@ RULES = [
       part="summary"),
 
     # --- boot stages --------------------------------------------------------------------
+    R("mem-size-fallback", "boot", WARN, r"Correcting mem_size_actual to (0x[0-9a-f]+)",
+      "iBoot passed mem_size_actual 0; m1n1 took DRAM size {1} from the ADT (startup.c)", SEND,
+      M + "startup.c:168", "Correcting mem_size_actual to 0x400000000"),
     R("cpufreq-preflight", "boot", FAIL, r"CPU frequency preflight failed",
       "CPU clock preflight failed: the guest was not started", "j613 cpu off; j613 again",
       "run_uefi.py:171", "RuntimeError: CPU frequency preflight failed: cpufreq_init=-1"),
