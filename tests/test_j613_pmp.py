@@ -83,7 +83,7 @@ def test_m1n1_wiring_and_default_off():
     assert "if (!pmp_mode || pmp_state != PMP_IDLE)" in src
     start = src[src.index("void hv_pmp_start(void)"):]
     probe = start.index("PMP_MODE_PROBE")
-    assert probe < start.index("set_floors()") < start.index("rtkit_boot(")
+    assert probe < start.index("set_floors()") < start.index("rtkit_boot_timeout(pmp_rtk, PMP_BOOT_US)")
     # the display power state floors (DCP CPU first) come before the requests and the boot
     assert start.index("set_floors()") < start.index("seed_requests()") < start.index(
         "patch_bootargs()")

@@ -13,6 +13,7 @@ import datetime
 import os
 import re
 import shutil
+import struct
 import subprocess
 import sys
 from pathlib import Path
@@ -194,14 +195,28 @@ def _footer(zone):
     return None
 
 
+def _footer_only_zone(zoneinfo, footer):
+    """A ZoneInfo ruled by the POSIX footer alone (TZif v2 with no transitions), so the C
+    parser is compared with CPython's reading of the same rule, not with whatever explicit
+    years the host's tzdata carries (Havana's differ from its footer in some 2026 builds)."""
+    import io
+
+    def header(version):
+        # isutc isstd leap time type char counts: one type, its name
+        return b"TZif" + version + b"\0" * 15 + struct.pack(">6l", 0, 0, 0, 0, 1, 4)
+    block = struct.pack(">lBB", 0, 0, 0) + b"UTC\0"
+    data = header(b"2") + block + header(b"2") + block + b"\n" + footer.encode() + b"\n"
+    return zoneinfo.ZoneInfo.from_file(io.BytesIO(data), key=footer)
+
+
 @pytest.mark.parametrize("zone", ZONES)
 def test_tz_offsets_match_the_tz_database(parser, zone):
-    """tz=<the zone's POSIX footer> gives zoneinfo's UTC offset, hour by hour, 2026-2033."""
+    """tz=<the zone's POSIX footer> gives CPython's offset for that same rule, hour by hour, 2026-2033."""
     zoneinfo = pytest.importorskip("zoneinfo")
     footer = _footer(zone)
     if not footer:
         pytest.skip(f"no TZif file with a footer for {zone}")
-    tz = zoneinfo.ZoneInfo(zone)
+    tz = _footer_only_zone(zoneinfo, footer)
     start = calendar.timegm((2026, 1, 1, 0, 0, 0))
     stamps = list(range(start, calendar.timegm((2034, 1, 1, 0, 0, 0)), 3600 - 7))
     res = subprocess.run([str(parser), "tz", footer], input="\n".join(map(str, stamps)),
