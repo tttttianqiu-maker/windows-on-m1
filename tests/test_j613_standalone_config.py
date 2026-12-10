@@ -13,6 +13,7 @@ import datetime
 import os
 import re
 import shutil
+import struct
 import subprocess
 import sys
 from pathlib import Path
@@ -60,8 +61,9 @@ int main(int argc, char **argv) {
             puts("invalid");
             return 0;
         }
-        printf("%u %u %u %d %u %u %d %u %d %d\n", c.cpu, c.m3, c.usbio, c.usbio_bt,
-               c.usb_hotplug, c.lid, c.sensors, c.pmp, c.display_notch, c.display_probe);
+        printf("%u %u %u %d %u %u %d %u %d %d %d %d\n", c.cpu, c.m3, c.usbio, c.usbio_bt,
+               c.usb_hotplug, c.lid, c.sensors, c.pmp, c.display_notch, c.display_probe,
+               c.gpu_probe, c.poweroff);
         return 0;
     }
     if (argc != 2)
@@ -193,14 +195,28 @@ def _footer(zone):
     return None
 
 
+def _footer_only_zone(zoneinfo, footer):
+    """A ZoneInfo ruled by the POSIX footer alone (TZif v2 with no transitions), so the C
+    parser is compared with CPython's reading of the same rule, not with whatever explicit
+    years the host's tzdata carries (Havana's differ from its footer in some 2026 builds)."""
+    import io
+
+    def header(version):
+        # isutc isstd leap time type char counts: one type, its name
+        return b"TZif" + version + b"\0" * 15 + struct.pack(">6l", 0, 0, 0, 0, 1, 4)
+    block = struct.pack(">lBB", 0, 0, 0) + b"UTC\0"
+    data = header(b"2") + block + header(b"2") + block + b"\n" + footer.encode() + b"\n"
+    return zoneinfo.ZoneInfo.from_file(io.BytesIO(data), key=footer)
+
+
 @pytest.mark.parametrize("zone", ZONES)
 def test_tz_offsets_match_the_tz_database(parser, zone):
-    """tz=<the zone's POSIX footer> gives zoneinfo's UTC offset, hour by hour, 2026-2033."""
+    """tz=<the zone's POSIX footer> gives CPython's offset for that same rule, hour by hour, 2026-2033."""
     zoneinfo = pytest.importorskip("zoneinfo")
     footer = _footer(zone)
     if not footer:
         pytest.skip(f"no TZif file with a footer for {zone}")
-    tz = zoneinfo.ZoneInfo(zone)
+    tz = _footer_only_zone(zoneinfo, footer)
     start = calendar.timegm((2026, 1, 1, 0, 0, 0))
     stamps = list(range(start, calendar.timegm((2034, 1, 1, 0, 0, 0)), 3600 - 7))
     res = subprocess.run([str(parser), "tz", footer], input="\n".join(map(str, stamps)),
@@ -246,10 +262,10 @@ def _switches(parser, tmp_path, text):
 
 
 def test_example_keeps_every_assisted_switch_off(parser):
-    """cpu m3 usbio bt usb_hotplug lid sensors pmp display_notch display_probe: all off."""
+    """cpu m3 usbio bt usb_hotplug lid sensors pmp display_notch display_probe gpu_probe poweroff: all off."""
     res = subprocess.run([str(parser), "switches", str(EXAMPLE)], capture_output=True, text=True,
                          check=True)
-    assert tuple(map(int, res.stdout.split())) == (0,) * 10
+    assert tuple(map(int, res.stdout.split())) == (0,) * 12
 
 
 # key, tools/j613 module, field index in the "switches" line, words to try
@@ -324,13 +340,15 @@ def test_usbio_matches_usbio_py(parser, tmp_path, value):
 def test_empty_values_are_invalid(parser, tmp_path):
     """An empty file means on/fixed/diag to run_uefi.py; in the conf an empty value is a typo."""
     for key in ("cpu", "m3", "usbio", "usb_hotplug", "lid", "sensors", "pmp", "display_notch",
-                "display_probe"):
+                "display_probe", "gpu_probe", "poweroff"):
         assert _switches(parser, tmp_path, f"{key}=\n") is None, key
 
 
 def test_bool_switches(parser, tmp_path):
     assert _switches(parser, tmp_path, "sensors=on\ndisplay_notch=yes\ndisplay_probe=1\n")[6:] \
-        == (1, 0, 1, 1)
+        == (1, 0, 1, 1, 0, 0)
+    assert _switches(parser, tmp_path, "gpu_probe=on\n")[6:] == (0, 0, 0, 0, 1, 0)
+    assert _switches(parser, tmp_path, "poweroff=on\n")[6:] == (0, 0, 0, 0, 0, 1)
     assert _switches(parser, tmp_path, "sensors=maybe\n") is None
 
 
@@ -364,12 +382,12 @@ def test_runtime_applies_switches_in_run_uefi_order():
     # between load_raw() and hv.start(); configure_display_consumers runs inside hv.start()
     py_order = ["p.hv_mtp_firmware(", "p.hv_usbio(_usbio.OP_MODE", "p.hv_usb_reset_mode(",
                 "p.hv_usb_hotplug_mode(", "p.hv_battery_mode(", "p.hv_lid_mode(",
-                "p.hv_sensors_mode(", "p.hv_pmp_mode(", "p.hv_kbd_backlight(",
+                "p.hv_sensors_mode(", "p.hv_gpu(_gpu.OP_REPORT", "p.hv_pmp_mode(", "p.hv_poweroff_mode(", "p.hv_kbd_backlight(",
                 "_wifi_call(0", "p.hv_usbio(_usbio.OP_BT_PROBE", "\nhv.start()"]
     c_body = c[c.index("static bool apply_switches"):]
     c_order = ["hv_dchid_set_mt_firmware(NULL", "hv_usbio_set_mode(", "hv_usb_ordered_reset =",
                "hv_usb_hotplug_set_mode(", "hv_battery_set_mode(", "hv_lid_set_mode(",
-               "hv_sensors_set_mode(", "hv_pmp_set_mode(", "hv_kbdlight_setup(",
+               "hv_sensors_set_mode(", "HV_GPU_OP_REPORT", "hv_pmp_set_mode(", "hv_poweroff_set_mode(", "hv_kbdlight_setup(",
                "hv_j613_wifi_start()", "hv_usbio_bt_probe()", "configure_display(rt)"]
     p_pos = _positions(py, py_order)
     assert p_pos == sorted(p_pos)

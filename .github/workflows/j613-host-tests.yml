@@ -1,0 +1,53 @@
+name: J613 host tests
+
+# Everything that needs no Mac: the root test suite (layouts, launch contracts, DSDT via
+# iasl, triage, ledger, standalone config parser, Wi-Fi/vnet/brcm host models), the m1n1
+# host tests (tests/run_host_tests.sh) and an m1n1 build. Mu itself is not built here (its
+# toolchain lives in Dockerfile.build); its ASL and pure headers are compiled by the tests.
+
+on:
+  push:
+    branches: [ j613-bringup ]
+  pull_request:
+    branches: [ j613-bringup ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  host-tests:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Check out (m1n1 and Mu pins, no nested Mu dependencies)
+        uses: actions/checkout@v4
+        with:
+          submodules: true
+
+      - name: m1n1 submodules (artwork, rust-fatfs)
+        run: git -C m1n1_windows submodule update --init --depth 1
+
+      - name: Host packages
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q acpica-tools clang lld llvm
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Python packages
+        run: python -m pip install pytest pyserial construct
+
+      - name: Rust target for m1n1
+        run: rustup target add aarch64-unknown-none-softfloat
+
+      - name: Build m1n1
+        run: make -C m1n1_windows -j"$(nproc)" USE_CLANG=1 RELEASE=1
+
+      - name: m1n1 host tests
+        run: sh m1n1_windows/tests/run_host_tests.sh
+
+      - name: Root test suite
+        run: python -m pytest -q -p no:cacheprovider tests

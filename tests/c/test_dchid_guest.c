@@ -536,6 +536,25 @@ static void test_battery_regs(void)
     r.buic = 15;
     assert(dchid_batt_update(&b, &r) && b.regs[DCHID_BATT_PCT] == 15);
     assert(b.regs[DCHID_BATT_FLG] == (DCHID_BATT_PRESENT | DCHID_BATT_AC | DCHID_BATT_CHARGING));
+    /* full charge capacity: follows the SMC while charging, held while discharging
+       (Microsoft: constant during discharge); remaining = BUIC % of the held value */
+    u32 fcap = b.regs[DCHID_BATT_FCAP];
+    r.fcc = (u16)(fcap - 50);
+    r.buic = 16;
+    assert(dchid_batt_update(&b, &r) && b.regs[DCHID_BATT_FCAP] == fcap - 50); /* charging */
+    fcap -= 50;
+    r.chis = 0;
+    r.cur = -500;
+    r.fcc = (u16)(fcap - 30);
+    r.buic = 15;
+    assert(dchid_batt_update(&b, &r) && b.regs[DCHID_BATT_FCAP] == fcap); /* discharging: held */
+    assert(b.regs[DCHID_BATT_RCAP] == 15 * fcap / 100);
+    r.chis = 1;
+    r.cur = 2000;
+    r.buic = 16;
+    assert(dchid_batt_update(&b, &r) && b.regs[DCHID_BATT_FCAP] == fcap - 30); /* on AC again */
+    r.buic = 15;
+    assert(dchid_batt_update(&b, &r) && b.regs[DCHID_BATT_PCT] == 15);
 
     /* GED events between snapshots (BGED _EVT -> Notify) */
     u32 o[DCHID_BATT_NREGS], n[DCHID_BATT_NREGS];

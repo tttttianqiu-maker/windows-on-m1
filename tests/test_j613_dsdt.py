@@ -145,3 +145,33 @@ def test_dsdt_compiles_and_avhd_has_exactly_one_memory_and_one_interrupt(tmp_pat
     hid = aml.index(b"APPL0613\0")
     assert aml.count(b"APPL0613\0") == 1
     assert 0 <= aml.find(b"\x08_STA\x0a\x0f", hid) - hid < 64
+
+
+def test_battery_has_btp_and_the_windows_battery_dsm():
+    """Microsoft's ACPI battery rules require _BTP; m1n1 notifies BAT0 0x80 on every remaining
+    capacity change (dchid_batt_events), so _BTP only records the trip point. The CMBatt _DSM
+    offers function 2 only (not user-serviceable)."""
+    bat = _device(_asl(), "BAT0")
+    assert re.search(r"Method\(_BTP, 1, Serialized\)", bat)
+    assert "4c2067e3-887d-475c-9720-4af1d3ed602e" in bat
+    assert "Buffer(One) { 0x05 }" in bat  # functions 0 and 2 only
+    proto = (M1N1 / "dchid_proto.c").read_text()
+    events = proto[proto.index("u32 dchid_batt_events"):]
+    assert "old[DCHID_BATT_RCAP] != now[DCHID_BATT_RCAP]" in events.split("DCHID_BATT_EVT_BST")[0]
+
+
+def test_thermal_zone_reads_the_m1n1_sensor_block_and_cannot_trip_without_it():
+    asl = _asl()
+    proto = (M1N1 / "sensor_proto.h").read_text()
+    base = _define(M1N1 / "sensor_proto.h", "DCHID_SENS_BASE")
+    m = re.search(r"OperationRegion\(SENR, SystemMemory, (0x[0-9A-Fa-f]+), 0x20\)", asl)
+    assert m and int(m.group(1), 16) == 0x5300000000 + base
+    regs = re.findall(r"DCHID_SENS_([A-Z0-9]+),", proto[proto.index("DCHID_SENS_MAG,"):])
+    assert regs.index("HOT") == 6  # the seventh DWord of SENR: SHOT
+    fields = re.findall(r"^\s+(S[A-Z]{3}), 32,", asl[asl.index("Field(SENR"):], re.M)[:8]
+    assert fields[6] == "SHOT"
+    assert "If (SMAG != 0x534E4553)" in asl and "DCHID_SENS_MAGIC 0x534e4553u" in proto
+    tz = asl[asl.index("ThermalZone(TZ00)"):]
+    assert "_CRT" not in tz and "_PSV" not in tz
+    assert "Name(_TZP, 300)" in tz and "Name(_HOT, 3832)" in tz
+    assert "Return (2732)" in tz  # 0 C when the block is absent or implausible

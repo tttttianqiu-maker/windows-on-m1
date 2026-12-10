@@ -65,6 +65,11 @@ m3=off
 # screen=on); probe = read-only DCP/DART register lines in the log.
 display_notch=off
 display_probe=off
+# GPU (`j613 gpu probe`): read-only GPU identity report in the log ('gpu:').
+gpu_probe=off
+# Windows Shut down turns the Air off instead of rebooting it (`j613 poweroff`,
+# experimental; press the power button to boot again).
+poweroff=off
 
 # Built-in Wi-Fi (`j613 wifi ...`, docs/J613-STANDALONE.md "Wi-Fi"):
 #   off   nothing Wi-Fi runs, Windows has no adapter
