@@ -145,3 +145,16 @@ def test_dsdt_compiles_and_avhd_has_exactly_one_memory_and_one_interrupt(tmp_pat
     hid = aml.index(b"APPL0613\0")
     assert aml.count(b"APPL0613\0") == 1
     assert 0 <= aml.find(b"\x08_STA\x0a\x0f", hid) - hid < 64
+
+
+def test_battery_has_btp_and_the_windows_battery_dsm():
+    """Microsoft's ACPI battery rules require _BTP; m1n1 notifies BAT0 0x80 on every remaining
+    capacity change (dchid_batt_events), so _BTP only records the trip point. The CMBatt _DSM
+    offers function 2 only (not user-serviceable)."""
+    bat = _device(_asl(), "BAT0")
+    assert re.search(r"Method\(_BTP, 1, Serialized\)", bat)
+    assert "4c2067e3-887d-475c-9720-4af1d3ed602e" in bat
+    assert "Buffer(One) { 0x05 }" in bat  # functions 0 and 2 only
+    proto = (M1N1 / "dchid_proto.c").read_text()
+    events = proto[proto.index("u32 dchid_batt_events"):]
+    assert "old[DCHID_BATT_RCAP] != now[DCHID_BATT_RCAP]" in events.split("DCHID_BATT_EVT_BST")[0]
