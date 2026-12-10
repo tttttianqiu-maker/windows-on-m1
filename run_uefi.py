@@ -586,6 +586,22 @@ if _pmp_mode:
             print("WARNING: m1n1 refused the PMP mode (hv.log 'pmp:')")
     except Exception as e:  # older m1n1 without P_HV_PMP_MODE
         print(f"WARNING: this m1n1 cannot start the PMP ({e})")
+# `j613 poweroff on`: guest PSCI SYSTEM_OFF turns the Air off (SMC MBSE/PMU shutdown flag,
+# Linux macsmc-reboot order) instead of rebooting it. Off by default (tools/j613/poweroff.py).
+try:
+    from tools.j613 import poweroff as _poweroff
+    _poweroff_mode = _poweroff.mode_from(os.environ, pathlib.Path(__file__).resolve().parent / "firmware")
+except ValueError as e:
+    print(f"WARNING: {e}; Shut down keeps rebooting the Air")
+    _poweroff_mode = 0
+if _poweroff_mode:
+    try:
+        if p.hv_poweroff_mode(_poweroff_mode) == 1:
+            print(f"Windows Shut down: {_poweroff.describe(_poweroff_mode)} (hv.log 'poweroff:')")
+        else:
+            print("WARNING: m1n1 could not set up the real power-off; Shut down reboots (hv.log 'poweroff:')")
+    except Exception as e:  # older m1n1 without P_HV_POWEROFF_MODE
+        print(f"WARNING: this m1n1 cannot power the Air off ({e})")
 
 # `j613 kbdlight on [level]`: m1n1 drives the keyboard backlight (fpwm1) and takes
 # Fn+F5/Fn+F6 for darker/brighter. Experimental, off by default.

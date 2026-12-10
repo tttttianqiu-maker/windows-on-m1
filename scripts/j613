@@ -205,6 +205,16 @@ case "${1:-help}" in
                "")    [ -e firmware/cpu ] && echo "cpu: $(cat firmware/cpu)" || echo "cpu: off" ;;
                *)     echo "j613 cpu fixed|auto|off"; exit 1 ;;
            esac ;;
+    #: poweroff on|off  experimental: Windows Shut down turns the Air off instead of rebooting it
+    poweroff) mkdir -p firmware
+           case "${2:-}" in
+               on)  echo on > firmware/poweroff
+                    echo "real power-off ON for the next runs (experimental): Shut down turns the Air off,"
+                    echo "the watcher does not restart the run; press the power button to boot again" ;;
+               off) rm -f firmware/poweroff; echo "real power-off off (Shut down reboots the Air)" ;;
+               "")  [ -e firmware/poweroff ] && echo "poweroff: on" || echo "poweroff: off" ;;
+               *)   echo "j613 poweroff on|off"; exit 1 ;;
+           esac ;;
     #: wifi probe|boot|off  built-in Wi-Fi test: probe = PCIe link, chip, OTP; boot = + firmware
     #: wifi add "<name>"  save a network (password asked twice, not shown); up to 8, the
     #:                    strongest one in range is joined (WPA3 or WPA2), reconnects itself
@@ -287,6 +297,7 @@ except ValueError as e: sys.exit(str(e))' "$2"; } || exit 1
            [ -e firmware/battery ] && echo "battery    : on (experimental)" || echo "battery    : off"
            [ -e firmware/kbdlight ] && echo "kbdlight   : on (experimental)" || echo "kbdlight   : off"
            [ -e firmware/lid ] && echo "lid        : $(cat firmware/lid) (experimental)" || echo "lid        : off"
+           [ -e firmware/poweroff ] && echo "poweroff   : on (experimental)" || echo "poweroff   : off"
            [ -e firmware/clock ] && echo "clock      : $(cat firmware/clock) (j613 clock on = real time)" || echo "clock      : real time"
            [ -e firmware/sensors ] && echo "sensors    : on (experimental)" || echo "sensors    : off"
            [ -e firmware/display-notch ] && echo "display notch: on (experimental)"

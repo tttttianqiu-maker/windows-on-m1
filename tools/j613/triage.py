@@ -159,6 +159,11 @@ RULES = [
       part="summary"),
 
     # --- boot stages --------------------------------------------------------------------
+    R("poweroff-failed", "boot", WARN, r"poweroff: failed at (.+?) \(soft failures",
+      "Windows Shut down could not power the Air off (failed at {1}); it rebooted instead",
+      "j613 poweroff off; " + SEND,
+      M + "hv_poweroff.c:92",
+      "poweroff: failed at PMU shutdown_flag write (soft failures 0x0, shutdown_flag 0x00 -> 0x00)"),
     R("mem-size-fallback", "boot", WARN, r"Correcting mem_size_actual to (0x[0-9a-f]+)",
       "iBoot passed mem_size_actual 0; m1n1 took DRAM size {1} from the ADT (startup.c)", SEND,
       M + "startup.c:168", "Correcting mem_size_actual to 0x400000000"),
@@ -168,10 +173,10 @@ RULES = [
     R("preflight", "boot", OK, r"preflight validation\s*: OK", "host preflight OK", "",
       "run_uefi.py:127", "preflight validation      : OK"),
     R("started", "boot", OK, r"Starting guest\.\.\.", "guest started", "",
-      "run_uefi.py:752", "Starting guest..."),
+      "run_uefi.py:768", "Starting guest..."),
     R("no-start", "boot", FAIL, r"Starting guest\.\.\.",
       "run_uefi.py never started the guest (it stopped during setup)",
-      "j613 hv (the last lines say why); " + SEND, "run_uefi.py:752", "Starting guest...",
+      "j613 hv (the last lines say why); " + SEND, "run_uefi.py:768", "Starting guest...",
       kind="expect", unless=r"Traceback \(most recent call last\)|UartTimeout"),
     R("smp", "boot", OK, r"HV: Entering guest secondary \d+",
       "Windows started the other CPU cores", "", M + "hv.c:700",
@@ -180,7 +185,7 @@ RULES = [
       "Windows never started its other cores: stopped in UEFI (Mu), the boot manager or "
       "early kernel", "look at screen.png in the report; " + SEND, M + "hv.c:700",
       "HV: Entering guest secondary 1 at 0x1000", kind="expect",
-      when=r"Starting guest\.\.\.", when_src="run_uefi.py:752", when_ex="Starting guest...",
+      when=r"Starting guest\.\.\.", when_src="run_uefi.py:768", when_ex="Starting guest...",
       unless=CRASHED),
     R("few-cores", "boot", INFO, r"HV: Entering guest secondary \d+",
       "Windows started fewer than 7 secondary cores (M3 has 8; unverified on J613)", "",
@@ -204,7 +209,7 @@ RULES = [
       M + "hv_nvme.c:365", "HV: NVMe shutdown: backend flush failed"),
     R("psci-fatal", "boot", FAIL, r"PSCI setup fatal error",
       "m1n1 could not set up CPU power control (PSCI)", SEND,
-      M + "hv_psci.c:383", "PSCI setup fatal error: Error getting /arm-io/pmgr node"),
+      M + "hv_psci.c:384", "PSCI setup fatal error: Error getting /arm-io/pmgr node"),
     R("irq-collide", "boot", WARN, r"HV: dropping AIC IRQ \d+: collides",
       "a hardware interrupt collides with a synthetic one and was dropped", SEND,
       M + "hv_exc.c:2059",
@@ -216,7 +221,7 @@ RULES = [
       "run_uefi.py:167", "WARNING: this m1n1 cannot set the CPU clocks (no P_HV_CPUFREQ)"),
     R("clock-unset", "boot", WARN, r"WARNING: guest clock not set",
       "the Windows clock was not set (Windows starts in 2019)", SEND,
-      "run_uefi.py:750", "WARNING: guest clock not set (no room)"),
+      "run_uefi.py:766", "WARNING: guest clock not set (no room)"),
 
     # --- memory controller / SError hypotheses (docs/J613-GLASS-R3-mcc.md) ---------------
     R("mcc-t8122", "memory", OK, r"MCC: Initialized T8122 MCCs",
@@ -584,7 +589,7 @@ RULES = [
     R("wifi-probe", "wifi", OK, r"wlan: probe OK", "Wi-Fi chip found", "", M + "wlan.c:309",
       "wlan: probe OK", show=False),
     R("wifi-nofw", "wifi", WARN, r"WARNING: no Wi-Fi firmware for this chip",
-      "no Wi-Fi firmware for this chip", "j613 wififw", "run_uefi.py:647",
+      "no Wi-Fi firmware for this chip", "j613 wififw", "run_uefi.py:663",
       "WARNING: no Wi-Fi firmware for this chip in firmware/wifi (`j613 wififw`)", show=False),
     R("wifi-fwstart", "wifi", FAIL, r"wlan: firmware did not start",
       "the Wi-Fi firmware did not start", "j613 wifisel; " + SEND, M + "brcm.c:785",
@@ -671,13 +676,13 @@ RULES = [
     R("sw-pmp", "switch", INFO, r"PMP: (\w+).*\(hv\.log 'pmp:'\)", "pmp {1}", "",
       "run_uefi.py:584", "PMP: probe (hv.log 'pmp:')"),
     R("sw-kbdlight", "switch", INFO, r"Keyboard backlight ON", "kbdlight on", "",
-      "run_uefi.py:597", "Keyboard backlight ON, level 3/8 (Fn+F5 darker, Fn+F6 brighter)"),
-    R("sw-wifi-probe", "switch", INFO, r"Wi-Fi probe: ", "wifi probe", "", "run_uefi.py:640",
+      "run_uefi.py:613", "Keyboard backlight ON, level 3/8 (Fn+F5 darker, Fn+F6 brighter)"),
+    R("sw-wifi-probe", "switch", INFO, r"Wi-Fi probe: ", "wifi probe", "", "run_uefi.py:656",
       "Wi-Fi probe: OK: chip 4388 rev 4, ", show=False),
     R("sw-wifi-boot", "switch", INFO, r"Wi-Fi firmware boot \+ dongle init", "wifi boot", "",
-      "run_uefi.py:675", "Wi-Fi firmware boot + dongle init: OK ", show=False),
+      "run_uefi.py:691", "Wi-Fi firmware boot + dongle init: OK ", show=False),
     R("sw-clock", "switch", INFO, r"Guest clock: .*j613 clock on", "clock not real time", "",
-      "run_uefi.py:748", "Guest clock: 2024-04-02 (`j613 clock on` for the real time)"),
+      "run_uefi.py:764", "Guest clock: 2024-04-02 (`j613 clock on` for the real time)"),
 
     # --- other parts of the report --------------------------------------------------
     # input.txt (j613 input) is only read when the report has no hv.log (it is made from it)
