@@ -43,6 +43,9 @@ This file is the operational state for an agent running **on the Hackintosh**
   `j613 wifi "<network>" ["<password>"]` (prompts when left out; `j613 wifi forget`,
   `j613 wifi probe|boot|off`), Windows driver: scripts/j613-netkvm.sh in macOS on the
   Air stages Red Hat's NetKVM ARM64 + a one-shot install job in the j613-jobs mailbox.
+- Memory/CPU speed as Windows sees it (macOS on the Air, WINSRC mounted):
+  `bash scripts/j613-perf.sh` stages a one-shot read-only job (winsat mem/cpu, 4 min after
+  the next boot), `--read` shows the result and whether `j613 pmp on` is worth a run.
 - Build (Linux or macOS with the cross toolchain):
   `BOARD=j613 sh scripts/build-development.sh --display virtual --debug uart`
   -> `dist/j613/debug-uart/` (MANIFEST.json, SHA256SUMS); package as
